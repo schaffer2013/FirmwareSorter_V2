@@ -22,14 +22,14 @@ outputs for suction control; suction is delegated to the Arduino controller.
 | `PICK_REQUEST` | EXP1 pin 7 / `P1_22` | Future SKR-to-Arduino pick request output |
 | `RELEASE_REQUEST` | EXP1 pin 8 / `P1_23` | Future SKR-to-Arduino release request output |
 | EXP1 logic ground | EXP1 pin 9 / `GND` | Arduino request-line reference |
+| `VAC_GOOD` | `PWRDET` / `P1_00` | Future Arduino-to-SKR vacuum-confirmed input |
 | `RELEASE_DONE` | `E1DET` / `P1_25` | Future Arduino-to-SKR release-complete input |
-| `VAC_FAULT` optional | `PWRDET` / `P1_00` | Optional future suction fault input |
 
 Important pin change: `E0DET` / `P1_26` is no longer available for `VAC_GOOD`
 because it is reserved for the C-axis TMC2209 DIAG signal used by sensorless
-homing. If the suction controller needs a `VAC_GOOD` input in this firmware,
-assign it to a different free 3.3 V-safe input and keep filament runout disabled
-on `E0DET` / `E1DET`.
+homing. `VAC_GOOD` is now reserved on `PWRDET` / `P1_00`, so power-loss
+recovery must remain disabled. Keep filament runout disabled on `E0DET` /
+`E1DET`.
 
 All Arduino-to-SKR response lines must be open-drain/open-collector or otherwise
 level shifted so the SKR input never receives 5 V. EXP1 pin 10 is 5 V and is not
