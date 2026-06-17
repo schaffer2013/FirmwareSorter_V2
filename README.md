@@ -1,3 +1,42 @@
+## SortingMachineArray SKR 1.4 Turbo Wiring Prefix
+
+This firmware tree is configured for a no-extruder pick-place machine on a BTT
+SKR 1.4 Turbo. There are no hotends, no heated bed, no heaters, and no
+thermistors or other temperature sensors connected. Do not wire heater or fan
+outputs for suction control; suction is delegated to the Arduino controller.
+
+| Device / signal | Connect to SKR 1.4 Turbo | Firmware role |
+| --- | --- | --- |
+| 24 V input | Main board power input | SKR controller power |
+| X motor | X driver output, TMC2209 UART | X gantry motion |
+| Y motor | Y driver output, TMC2209 UART | Y gantry motion |
+| Z motor | Z driver output, TMC2209 UART | Main vertical/interface motion |
+| C motor | First unused extruder driver socket, TMC2209 UART | Linear suction-cup axis exposed as `C` |
+| X endstop | `X-` / `X_MIN` | X homing |
+| Y endstop | `Y-` / `Y_MIN` | Y homing |
+| Z top endstop | `Z+` / `Z_MAX` | Z homes positive to the top endstop |
+| C sensorless homing DIAG | `E0DET` / `P1_26` / `E0_DIAG_PIN` | C homes negative using TMC2209 sensorless homing |
+| BLTouch servo lead | `SERVO0` / `P2_00` | BLTouch deploy/stow |
+| BLTouch probe signal | `PROBE` / `P0_10` | Probing only, not Z homing |
+| NeoPixel status LEDs | `P1_24` | `M150` status lighting |
+| `PICK_REQUEST` | EXP1 pin 7 / `P1_22` | Future SKR-to-Arduino pick request output |
+| `RELEASE_REQUEST` | EXP1 pin 8 / `P1_23` | Future SKR-to-Arduino release request output |
+| EXP1 logic ground | EXP1 pin 9 / `GND` | Arduino request-line reference |
+| `RELEASE_DONE` | `E1DET` / `P1_25` | Future Arduino-to-SKR release-complete input |
+| `VAC_FAULT` optional | `PWRDET` / `P1_00` | Optional future suction fault input |
+
+Important pin change: `E0DET` / `P1_26` is no longer available for `VAC_GOOD`
+because it is reserved for the C-axis TMC2209 DIAG signal used by sensorless
+homing. If the suction controller needs a `VAC_GOOD` input in this firmware,
+assign it to a different free 3.3 V-safe input and keep filament runout disabled
+on `E0DET` / `E1DET`.
+
+All Arduino-to-SKR response lines must be open-drain/open-collector or otherwise
+level shifted so the SKR input never receives 5 V. EXP1 pin 10 is 5 V and is not
+needed for the suction handshake.
+
+---
+
 <p align="center"><img src="buildroot/share/pixmaps/logo/marlin-outrun-nf-500.png" height="250" alt="MarlinFirmware's logo" /></p>
 
 <h1 align="center">Marlin 3D Printer Firmware</h1>
