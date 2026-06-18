@@ -15,7 +15,7 @@ outputs for suction control; suction is delegated to the Arduino controller.
 | X endstop | `X-` / `X_MIN` | X homing |
 | Y endstop | `Y-` / `Y_MIN` | Y homing |
 | Z top endstop | `Z+` / `Z_MAX` | Z homes positive to the top endstop |
-| C sensorless homing DIAG | `E0DET` / `P1_26` / `E0_DIAG_PIN` | C homes negative using TMC2209 sensorless homing |
+| C positive home sensor | `E0DET` / `P1_26` | C homes positive to the real sensor |
 | BLTouch servo lead | `SERVO0` / `P2_00` | BLTouch deploy/stow |
 | BLTouch probe signal | `PROBE` / `P0_10` | Probing only, not Z homing |
 | NeoPixel status LEDs | `P1_24` | `M150` status lighting |
@@ -26,10 +26,9 @@ outputs for suction control; suction is delegated to the Arduino controller.
 | `RELEASE_DONE` | `E1DET` / `P1_25` | Future Arduino-to-SKR release-complete input |
 
 Important pin change: `E0DET` / `P1_26` is no longer available for `VAC_GOOD`
-because it is reserved for the C-axis TMC2209 DIAG signal used by sensorless
-homing. `VAC_GOOD` is now reserved on `PWRDET` / `P1_00`, so power-loss
-recovery must remain disabled. Keep filament runout disabled on `E0DET` /
-`E1DET`.
+because it is reserved for the C-axis positive home sensor. `VAC_GOOD` is now
+reserved on `PWRDET` / `P1_00`, so power-loss recovery must remain disabled.
+Keep filament runout disabled on `E0DET` / `E1DET`.
 
 All Arduino-to-SKR response lines must be open-drain/open-collector or otherwise
 level shifted so the SKR input never receives 5 V. EXP1 pin 10 is 5 V and is not

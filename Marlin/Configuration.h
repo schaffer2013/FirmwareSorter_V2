@@ -1305,9 +1305,8 @@
 #define W_MAX_ENDSTOP_HIT_STATE HIGH
 #define Z_MIN_PROBE_ENDSTOP_HIT_STATE HIGH
 
-// C axis (Marlin internal I) homes sensorlessly on the first repurposed driver.
-// On SKR 1.4 Turbo this uses E0DET / P1_26 as the driver DIAG input.
-#define I_STOP_PIN E0_DIAG_PIN
+// C axis (Marlin internal I) homes positive to a real sensor on E0DET / P1_26.
+#define I_STOP_PIN P1_26
 
 // Enable this feature if all enabled endstop pins are interrupt-capable.
 // This will remove the need to poll the interrupt pins, saving many CPU cycles.
@@ -1355,7 +1354,7 @@
  * Override with M92 (when enabled below)
  *                                      X, Y, Z [, I [, J [, K...]]], E0 [, E1[, E2...]]
  */
-#define DEFAULT_AXIS_STEPS_PER_UNIT   { 80, 80, 400, 400 }
+#define DEFAULT_AXIS_STEPS_PER_UNIT   { 80, 80, 400, 642.5 }
 
 /**
  * Enable support for M92. Disable to save at least ~530 bytes of flash.
@@ -1943,7 +1942,7 @@
 #define X_HOME_DIR -1
 #define Y_HOME_DIR -1
 #define Z_HOME_DIR 1
-#define I_HOME_DIR -1
+#define I_HOME_DIR 1
 //#define J_HOME_DIR -1
 //#define K_HOME_DIR -1
 //#define U_HOME_DIR -1
