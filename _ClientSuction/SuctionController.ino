@@ -54,6 +54,7 @@ const uint8_t SOLENOID_OPEN_LEVEL = HIGH;
 const uint8_t SOLENOID_CLOSED_LEVEL = LOW;
 
 const uint8_t FILTER_SAMPLES = 8;
+const uint8_t SENSOR_HISTORY_SAMPLES = 32;
 const uint8_t SERIAL_BUFFER_SIZE = 80;
 const uint8_t AUTOTUNE_REQUIRED_CROSSINGS = 8;
 
@@ -107,6 +108,12 @@ unsigned long lastStatusMs = 0;
 uint16_t sensorSamples[FILTER_SAMPLES];
 uint8_t sensorSampleIndex = 0;
 bool sensorFilterPrimed = false;
+
+uint16_t sensorHistoryRaw[SENSOR_HISTORY_SAMPLES];
+float sensorHistoryFiltered[SENSOR_HISTORY_SAMPLES];
+unsigned long sensorHistoryMs[SENSOR_HISTORY_SAMPLES];
+uint8_t sensorHistoryIndex = 0;
+uint8_t sensorHistoryCount = 0;
 
 char serialBuffer[SERIAL_BUFFER_SIZE];
 uint8_t serialBufferIndex = 0;
@@ -243,19 +250,37 @@ float readFilteredAdc() {
   return (float)total / (float)count;
 }
 
+void recordSensorSample(unsigned long sampleMs, uint16_t rawAdc, float filteredAdc) {
+  sensorHistoryRaw[sensorHistoryIndex] = rawAdc;
+  sensorHistoryFiltered[sensorHistoryIndex] = filteredAdc;
+  sensorHistoryMs[sensorHistoryIndex] = sampleMs;
+
+  sensorHistoryIndex++;
+  if (sensorHistoryIndex >= SENSOR_HISTORY_SAMPLES) {
+    sensorHistoryIndex = 0;
+  }
+
+  if (sensorHistoryCount < SENSOR_HISTORY_SAMPLES) {
+    sensorHistoryCount++;
+  }
+}
+
 void updateAnalog() {
   const unsigned long now = millis();
   if (now - lastAnalogMs < ANALOG_SAMPLE_MS) return;
   lastAnalogMs = now;
 
-  sensorSamples[sensorSampleIndex] = analogRead(PIN_SENSOR);
+  const uint16_t rawAdc = analogRead(PIN_SENSOR);
+  sensorSamples[sensorSampleIndex] = rawAdc;
   sensorSampleIndex++;
   if (sensorSampleIndex >= FILTER_SAMPLES) {
     sensorSampleIndex = 0;
     sensorFilterPrimed = true;
   }
 
-  vacuumKpa = voltageToVacuumKpa(adcToVoltage(readFilteredAdc()));
+  const float filteredAdc = readFilteredAdc();
+  recordSensorSample(now, rawAdc, filteredAdc);
+  vacuumKpa = voltageToVacuumKpa(adcToVoltage(filteredAdc));
 
   if (setpointSource == SETPOINT_FROM_POT) {
     const int potRaw = analogRead(PIN_SETPOINT_POT);
@@ -382,7 +407,7 @@ void printHelp() {
   Serial.println(F("Commands:"));
   Serial.println(F("  HELP"));
   Serial.println(F("  STATUS"));
-  Serial.println(F("  SENSOR"));
+  Serial.println(F("  SENSOR [count]"));
   Serial.println(F("  STREAM ON|OFF"));
   Serial.println(F("  SOURCE POT|SERIAL"));
   Serial.println(F("  SETPOINT <kPa>"));
@@ -431,13 +456,15 @@ void printStatus() {
   Serial.println(F("\""));
 }
 
-void printSensor() {
-  const int rawAdc = analogRead(PIN_SENSOR);
-  const float filteredAdc = readFilteredAdc();
+void printSensorSample(uint8_t displayIndex, unsigned long sampleMs, uint16_t rawAdc, float filteredAdc) {
   const float voltage = adcToVoltage(filteredAdc);
   const float sensorVacuumKpa = voltageToVacuumKpa(voltage);
 
-  Serial.print(F("SENSOR raw_adc="));
+  Serial.print(F("SENSOR sample="));
+  Serial.print(displayIndex);
+  Serial.print(F(" ms="));
+  Serial.print(sampleMs);
+  Serial.print(F(" raw_adc="));
   Serial.print(rawAdc);
   Serial.print(F(" filtered_adc="));
   Serial.print(filteredAdc, 2);
@@ -447,6 +474,27 @@ void printSensor() {
   Serial.print(sensorVacuumKpa, 2);
   Serial.print(F(" vacuum_psi="));
   Serial.println(kpaToPsi(sensorVacuumKpa), 2);
+}
+
+void printSensor(uint8_t requestedCount) {
+  if (sensorHistoryCount == 0) {
+    Serial.println(F("ERR no sensor samples yet"));
+    return;
+  }
+
+  uint8_t count = requestedCount;
+  if (count == 0) count = 1;
+  if (count > sensorHistoryCount) count = sensorHistoryCount;
+
+  Serial.print(F("SENSOR_HISTORY count="));
+  Serial.print(count);
+  Serial.print(F(" sample_ms="));
+  Serial.println(ANALOG_SAMPLE_MS);
+
+  for (uint8_t offset = count; offset > 0; offset--) {
+    uint8_t index = (sensorHistoryIndex + SENSOR_HISTORY_SAMPLES - offset) % SENSOR_HISTORY_SAMPLES;
+    printSensorSample(count - offset + 1, sensorHistoryMs[index], sensorHistoryRaw[index], sensorHistoryFiltered[index]);
+  }
 }
 
 void uppercase(char *text) {
@@ -576,8 +624,10 @@ void handleCommand(char *line) {
   else if (strcmp(command, "STATUS") == 0) {
     printStatus();
   }
-  else if (strcmp(command, "SENSOR") == 0 || strcmp(command, "READ") == 0) {
-    printSensor();
+  else if (strcmp(command, "SENSOR") == 0 || strcmp(command, "SENOSR") == 0 || strcmp(command, "READ") == 0) {
+    char *value = strtok_r(NULL, " ,=\t", &context);
+    uint8_t requestedCount = value != NULL ? (uint8_t)clampFloat(atof(value), 1.0f, SENSOR_HISTORY_SAMPLES) : 1;
+    printSensor(requestedCount);
   }
   else if (strcmp(command, "STREAM") == 0) {
     char *value = strtok_r(NULL, " ,=\t", &context);

@@ -98,7 +98,8 @@ Commands are line based and case insensitive. End each command with newline.
 | --- | --- |
 | `HELP` | Print command list. |
 | `STATUS` | Print one status line immediately. |
-| `SENSOR` | Print a one-shot sensor reading with raw ADC, filtered ADC, voltage, kPa, and psi. |
+| `SENSOR` | Print the latest sensor sample with raw ADC, filtered ADC, voltage, kPa, and psi. |
+| `SENSOR <count>` | Print up to the last 32 sensor samples from the rolling history buffer. Samples are captured every 10 ms. |
 | `STREAM ON` / `STREAM OFF` | Enable or disable periodic status lines. |
 | `SOURCE POT` | Use potentiometer setpoint. This is also the power-on default. |
 | `SOURCE SERIAL` | Use temporary serial setpoint until reset or `SOURCE POT`. |
@@ -118,7 +119,7 @@ Suggested bench checkout:
 
 1. Run `SENSOR` with the pump off and the cup open to atmosphere. Confirm the voltage is near the expected zero-vacuum value.
 2. Run `MANUAL SOLENOID ON` or `MANUAL SOLENOID OPEN` and confirm the solenoid moves to the suction-enabled state.
-3. Run `MANUAL PUMP 80`, then increase in small steps such as `MANUAL PUMP 120` and `MANUAL PUMP 180` while watching `SENSOR` or `STREAM ON`.
+3. Run `MANUAL PUMP 80`, then increase in small steps such as `MANUAL PUMP 120` and `MANUAL PUMP 180` while watching `SENSOR 10` or `STREAM ON`.
 4. Run `MANUAL PUMP OFF`, then `AUTO` before returning to normal handshake control.
 
 ## PCB Power Architecture
