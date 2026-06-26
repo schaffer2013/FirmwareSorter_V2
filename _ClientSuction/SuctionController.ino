@@ -382,14 +382,15 @@ void printHelp() {
   Serial.println(F("Commands:"));
   Serial.println(F("  HELP"));
   Serial.println(F("  STATUS"));
+  Serial.println(F("  SENSOR"));
   Serial.println(F("  STREAM ON|OFF"));
   Serial.println(F("  SOURCE POT|SERIAL"));
   Serial.println(F("  SETPOINT <kPa>"));
   Serial.println(F("  PID <kp> <ki> <kd>"));
   Serial.println(F("  AUTOTUNE <kPa>"));
   Serial.println(F("  AUTOTUNE STOP"));
-  Serial.println(F("  MANUAL PUMP <0-255>"));
-  Serial.println(F("  MANUAL SOLENOID ON|OFF"));
+  Serial.println(F("  MANUAL PUMP <0-255|ON|OFF>"));
+  Serial.println(F("  MANUAL SOLENOID ON|OFF|OPEN|CLOSED"));
   Serial.println(F("  AUTO"));
   Serial.println(F("  CLEAR"));
 }
@@ -428,6 +429,24 @@ void printStatus() {
   Serial.print(F(" fault=\""));
   Serial.print(faultText);
   Serial.println(F("\""));
+}
+
+void printSensor() {
+  const int rawAdc = analogRead(PIN_SENSOR);
+  const float filteredAdc = readFilteredAdc();
+  const float voltage = adcToVoltage(filteredAdc);
+  const float sensorVacuumKpa = voltageToVacuumKpa(voltage);
+
+  Serial.print(F("SENSOR raw_adc="));
+  Serial.print(rawAdc);
+  Serial.print(F(" filtered_adc="));
+  Serial.print(filteredAdc, 2);
+  Serial.print(F(" voltage="));
+  Serial.print(voltage, 3);
+  Serial.print(F(" vacuum_kpa="));
+  Serial.print(sensorVacuumKpa, 2);
+  Serial.print(F(" vacuum_psi="));
+  Serial.println(kpaToPsi(sensorVacuumKpa), 2);
 }
 
 void uppercase(char *text) {
@@ -557,6 +576,9 @@ void handleCommand(char *line) {
   else if (strcmp(command, "STATUS") == 0) {
     printStatus();
   }
+  else if (strcmp(command, "SENSOR") == 0 || strcmp(command, "READ") == 0) {
+    printSensor();
+  }
   else if (strcmp(command, "STREAM") == 0) {
     char *value = strtok_r(NULL, " ,=\t", &context);
     streamStatus = value != NULL && strcmp(value, "ON") == 0;
@@ -620,20 +642,41 @@ void handleCommand(char *line) {
   else if (strcmp(command, "MANUAL") == 0) {
     char *target = strtok_r(NULL, " ,=\t", &context);
     char *value = strtok_r(NULL, " ,=\t", &context);
-    enterState(STATE_MANUAL);
-    setVacGood(false);
-    setReleaseDone(false);
 
     if (target != NULL && strcmp(target, "PUMP") == 0 && value != NULL) {
-      setPump((uint8_t)clampFloat(atof(value), 0.0f, 255.0f));
+      uint8_t pwm = 0;
+      if (strcmp(value, "ON") == 0) {
+        pwm = PUMP_MAX_PWM;
+      }
+      else if (strcmp(value, "OFF") == 0) {
+        pwm = PUMP_OFF_PWM;
+      }
+      else {
+        pwm = (uint8_t)clampFloat(atof(value), 0.0f, 255.0f);
+      }
+
+      enterState(STATE_MANUAL);
+      setVacGood(false);
+      setReleaseDone(false);
+      setPump(pwm);
       Serial.println(F("OK manual pump"));
     }
     else if (target != NULL && strcmp(target, "SOLENOID") == 0 && value != NULL) {
-      setSolenoid(strcmp(value, "ON") == 0 || strcmp(value, "OPEN") == 0);
-      Serial.println(F("OK manual solenoid"));
+      const bool open = strcmp(value, "ON") == 0 || strcmp(value, "OPEN") == 0;
+      const bool closed = strcmp(value, "OFF") == 0 || strcmp(value, "CLOSED") == 0 || strcmp(value, "CLOSE") == 0;
+      if (open || closed) {
+        enterState(STATE_MANUAL);
+        setVacGood(false);
+        setReleaseDone(false);
+        setSolenoid(open);
+        Serial.println(F("OK manual solenoid"));
+      }
+      else {
+        Serial.println(F("ERR expected MANUAL SOLENOID ON|OFF|OPEN|CLOSED"));
+      }
     }
     else {
-      Serial.println(F("ERR expected MANUAL PUMP <0-255> or MANUAL SOLENOID ON|OFF"));
+      Serial.println(F("ERR expected MANUAL PUMP <0-255|ON|OFF> or MANUAL SOLENOID ON|OFF|OPEN|CLOSED"));
     }
   }
   else if (strcmp(command, "AUTO") == 0) {

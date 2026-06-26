@@ -98,6 +98,7 @@ Commands are line based and case insensitive. End each command with newline.
 | --- | --- |
 | `HELP` | Print command list. |
 | `STATUS` | Print one status line immediately. |
+| `SENSOR` | Print a one-shot sensor reading with raw ADC, filtered ADC, voltage, kPa, and psi. |
 | `STREAM ON` / `STREAM OFF` | Enable or disable periodic status lines. |
 | `SOURCE POT` | Use potentiometer setpoint. This is also the power-on default. |
 | `SOURCE SERIAL` | Use temporary serial setpoint until reset or `SOURCE POT`. |
@@ -106,11 +107,19 @@ Commands are line based and case insensitive. End each command with newline.
 | `AUTOTUNE <kPa>` | Start a Serial-only autotune around the target vacuum. The suction path should be sealed before running this. |
 | `AUTOTUNE STOP` | Abort autotune. |
 | `MANUAL PUMP <0-255>` | Enter manual mode and force pump PWM. Bench test only. |
-| `MANUAL SOLENOID ON` / `MANUAL SOLENOID OFF` | Enter manual mode and force solenoid state. Bench test only. |
+| `MANUAL PUMP ON` / `MANUAL PUMP OFF` | Enter manual mode and force pump fully on or off. Bench test only. |
+| `MANUAL SOLENOID ON` / `MANUAL SOLENOID OFF` | Enter manual mode and force solenoid state. `OPEN` and `CLOSED` are accepted aliases. Bench test only. |
 | `AUTO` | Leave manual mode and return to handshake control. |
 | `CLEAR` | Clear a fault and return to idle. |
 
 Status lines include state, setpoint source, setpoint in kPa and psi, measured vacuum in kPa and psi, pump PWM, solenoid state, request inputs, active-low status outputs, PID gains, and fault text.
+
+Suggested bench checkout:
+
+1. Run `SENSOR` with the pump off and the cup open to atmosphere. Confirm the voltage is near the expected zero-vacuum value.
+2. Run `MANUAL SOLENOID ON` or `MANUAL SOLENOID OPEN` and confirm the solenoid moves to the suction-enabled state.
+3. Run `MANUAL PUMP 80`, then increase in small steps such as `MANUAL PUMP 120` and `MANUAL PUMP 180` while watching `SENSOR` or `STREAM ON`.
+4. Run `MANUAL PUMP OFF`, then `AUTO` before returning to normal handshake control.
 
 ## PCB Power Architecture
 
