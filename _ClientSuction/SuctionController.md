@@ -8,7 +8,7 @@ The main operating rule is: Marlin asks for pick or release, and the Nano perfor
 
 The sketch uses the Arduino PID Library by Brett Beauregard. Install it in Arduino IDE with Library Manager as `PID` / `PID_v1`, or install it from `https://github.com/br3ttb/Arduino-PID-Library` before compiling [SuctionController.ino](SuctionController.ino).
 
-Persistent tuning defaults are near the top of [SuctionController.ino](SuctionController/SuctionController.ino): edit `DEFAULT_PID_KP`, `DEFAULT_PID_KI`, `DEFAULT_PID_KD`, `DEFAULT_FEEDFORWARD_ENABLED`, `DEFAULT_FEEDFORWARD_M`, and `DEFAULT_FEEDFORWARD_B`, then re-upload the sketch. Serial `PID` and `FEEDFORWARD` commands still override these values in RAM until reset.
+Persistent tuning defaults are near the top of [SuctionController.ino](SuctionController/SuctionController.ino): edit `DEFAULT_PID_KP`, `DEFAULT_PID_KI`, `DEFAULT_PID_KD`, `DEFAULT_FEEDFORWARD_ENABLED`, `DEFAULT_FEEDFORWARD_M`, `DEFAULT_FEEDFORWARD_B`, and `DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM`, then re-upload the sketch. Serial `PID`, `FEEDFORWARD`, and `PIDRUN` commands still override these values in RAM until reset.
 
 The autotune routine in this sketch is a local Serial-only relay test. It estimates gains, then applies them to Brett Beauregard's `PID` object with `SetTunings()`. After a successful autotune, the firmware prints a recordable line in this format:
 
@@ -110,7 +110,7 @@ Commands are line based and case insensitive. End each command with newline.
 | `PIDRUN <kPa>` | Enter serial bench PID mode, energize the solenoid, and continuously control pump vacuum to the target. |
 | `PIDRUN <kPa> CLOSED` | Enter serial bench PID mode with the solenoid closed, useful for reservoir-side tuning. |
 | `PIDRUN <kPa> OPEN <min_pwm> <feedforward_pwm>` | Enter bench PID mode with a hard output floor and starting pump PWM. For example, `PIDRUN 10 OPEN 80 108` keeps the pump at or above PWM 80 and starts near the suspended-card 10 kPa operating point. |
-| `PIDRUN <kPa> OPEN <min_pwm> FEEDFORWARD` | Enter bench PID mode and calculate the starting pump PWM from the active feedforward model. |
+| `PIDRUN <kPa> OPEN <min_pwm> FEEDFORWARD [trim_pwm]` | Enter bench PID mode, calculate the base pump PWM from the active feedforward model, then apply signed PID trim around that base. `trim_pwm` defaults to `DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM`; for example, `15` allows `feedforward_pwm +/- 15 PWM`. |
 | `PIDRUN OFF` | Stop serial bench PID mode and return to idle. |
 | `FFSWEEP [min_kPa]` | Open the solenoid, run PWM 255 for 10 seconds, then step down by 5 every 2 seconds until the measured vacuum is at or below `min_kPa` or the sweep reaches PWM 0. Default minimum is 2.0 kPa. |
 | `FFSWEEP STOP` | Abort an active feedforward sweep and return to idle. |
