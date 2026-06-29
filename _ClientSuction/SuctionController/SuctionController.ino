@@ -38,13 +38,13 @@ const float VAC_GOOD_BAND_KPA = 1.0f;
 const float RELEASE_CLEAR_KPA = 2.0f;
 
 // Persistent tuning defaults. Serial PID/FEEDFORWARD commands override these in RAM until reset.
-const double DEFAULT_PID_KP = 2.0;
-const double DEFAULT_PID_KI = 0.05;
+const double DEFAULT_PID_KP = 5.0;
+const double DEFAULT_PID_KI = 0.8;
 const double DEFAULT_PID_KD = 0.0;
 const bool DEFAULT_FEEDFORWARD_ENABLED = true;
 const float DEFAULT_FEEDFORWARD_M = 6.893994f;
 const float DEFAULT_FEEDFORWARD_B = 37.668224;
-const double DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM = 15.0;
+const double DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM = 100.0;
 const uint8_t DEFAULT_FFPID_MIN_PWM = 80;
 const bool DEFAULT_FFPID_LOG = false;
 
