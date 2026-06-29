@@ -57,10 +57,13 @@ const uint8_t FILTER_SAMPLES = 8;
 const uint8_t SENSOR_HISTORY_SAMPLES = 32;
 const uint8_t SERIAL_BUFFER_SIZE = 80;
 const uint8_t AUTOTUNE_REQUIRED_CROSSINGS = 8;
+const uint8_t FFSWEEP_MAX_POINTS = 52;
 
 const uint8_t AUTOTUNE_LOW_PWM = 70;
 const uint8_t AUTOTUNE_HIGH_PWM = 220;
 const float AUTOTUNE_BAND_KPA = 1.5f;
+const unsigned long FFSWEEP_FIRST_HOLD_MS = 10000;
+const unsigned long FFSWEEP_STEP_HOLD_MS = 2000;
 
 enum ControllerState {
   STATE_IDLE,
@@ -70,6 +73,7 @@ enum ControllerState {
   STATE_FAULT,
   STATE_MANUAL,
   STATE_PIDRUN,
+  STATE_FFSWEEP,
   STATE_AUTOTUNE
 };
 
@@ -103,6 +107,9 @@ bool releaseRequest = false;
 bool pidrunSolenoidOpen = true;
 uint8_t pidrunMinPwm = PUMP_HOLD_MIN_PWM;
 uint8_t pidrunFeedforwardPwm = PUMP_OFF_PWM;
+bool feedforwardEnabled = false;
+float feedforwardM = 0.0f;
+float feedforwardB = 0.0f;
 
 unsigned long stateStartedMs = 0;
 unsigned long lastAnalogMs = 0;
@@ -131,6 +138,12 @@ float autotunePeakLow = 1000.0f;
 float autotuneHalfPeriods[AUTOTUNE_REQUIRED_CROSSINGS];
 uint8_t autotuneCrossings = 0;
 
+float ffSweepVacuumKpa[FFSWEEP_MAX_POINTS];
+uint8_t ffSweepPwm[FFSWEEP_MAX_POINTS];
+uint8_t ffSweepPointCount = 0;
+uint8_t ffSweepCurrentPwm = PUMP_MAX_PWM;
+float ffSweepMinimumKpa = RELEASE_CLEAR_KPA;
+
 float clampFloat(float value, float low, float high) {
   if (value < low) return low;
   if (value > high) return high;
@@ -145,6 +158,12 @@ double clampDouble(double value, double low, double high) {
   if (value < low) return low;
   if (value > high) return high;
   return value;
+}
+
+uint8_t feedforwardPwmForKpa(float targetKpa, uint8_t minimumPwm) {
+  if (!feedforwardEnabled) return minimumPwm;
+  const float modeledPwm = feedforwardM * targetKpa + feedforwardB;
+  return (uint8_t)clampFloat(modeledPwm, minimumPwm, PUMP_MAX_PWM);
 }
 
 void setOpenDrainLow(uint8_t pin, bool asserted) {
@@ -201,6 +220,7 @@ const char *stateName() {
     case STATE_FAULT: return "FAULT";
     case STATE_MANUAL: return "MANUAL";
     case STATE_PIDRUN: return "PIDRUN";
+    case STATE_FFSWEEP: return "FFSWEEP";
     case STATE_AUTOTUNE: return "AUTOTUNE";
   }
   return "UNKNOWN";
@@ -319,7 +339,7 @@ void updateRequests() {
 void updateHandshakeState() {
   const unsigned long now = millis();
 
-  if (state == STATE_MANUAL || state == STATE_AUTOTUNE) return;
+  if (state == STATE_MANUAL || state == STATE_AUTOTUNE || state == STATE_FFSWEEP) return;
   if (state == STATE_PIDRUN) {
     setSolenoid(pidrunSolenoidOpen);
     setVacGood(vacuumKpa >= setpointKpa - VAC_GOOD_BAND_KPA);
@@ -410,6 +430,7 @@ void updateHandshakeState() {
 
     case STATE_MANUAL:
     case STATE_PIDRUN:
+    case STATE_FFSWEEP:
     case STATE_AUTOTUNE:
       break;
   }
@@ -425,7 +446,11 @@ void printHelp() {
   Serial.println(F("  SETPOINT <kPa>"));
   Serial.println(F("  PID <kp> <ki> <kd>"));
   Serial.println(F("  PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] [feedforward_pwm]"));
+  Serial.println(F("  PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] FEEDFORWARD"));
   Serial.println(F("  PIDRUN OFF"));
+  Serial.println(F("  FFSWEEP [min_kPa]"));
+  Serial.println(F("  FFSWEEP STOP"));
+  Serial.println(F("  FEEDFORWARD <m> <b>|OFF|STATUS"));
   Serial.println(F("  AUTOTUNE <kPa>"));
   Serial.println(F("  AUTOTUNE STOP"));
   Serial.println(F("  MANUAL PUMP <0-255|ON|OFF>"));
@@ -465,6 +490,12 @@ void printStatus() {
   Serial.print(ki, 4);
   Serial.print(F(" kd="));
   Serial.print(kd, 4);
+  Serial.print(F(" ff_enabled="));
+  Serial.print(feedforwardEnabled ? 1 : 0);
+  Serial.print(F(" ff_m="));
+  Serial.print(feedforwardM, 6);
+  Serial.print(F(" ff_b="));
+  Serial.print(feedforwardB, 6);
   if (state == STATE_PIDRUN) {
     Serial.print(F(" pidrun_min_pwm="));
     Serial.print(pidrunMinPwm);
@@ -544,6 +575,115 @@ void printAutotuneGains(float ultimateGain, float ultimatePeriod) {
   Serial.print(ultimateGain, 6);
   Serial.print(F(" pu_s="));
   Serial.println(ultimatePeriod, 6);
+}
+
+void printFeedforwardModel(float m, float b, float r2, uint8_t points) {
+  Serial.print(F("FEEDFORWARD_MODEL y_pwm=m*x_kpa+b m="));
+  Serial.print(m, 6);
+  Serial.print(F(" b="));
+  Serial.print(b, 6);
+  Serial.print(F(" r2="));
+  Serial.print(r2, 6);
+  Serial.print(F(" points="));
+  Serial.println(points);
+}
+
+void finishFeedforwardSweep() {
+  setPump(PUMP_OFF_PWM);
+  setSolenoid(false);
+  enterState(STATE_IDLE);
+
+  if (ffSweepPointCount < 2) {
+    Serial.println(F("ERR ffsweep needs at least 2 points"));
+    return;
+  }
+
+  float sumX = 0.0f;
+  float sumY = 0.0f;
+  float sumXX = 0.0f;
+  float sumXY = 0.0f;
+  for (uint8_t index = 0; index < ffSweepPointCount; index++) {
+    const float x = ffSweepVacuumKpa[index];
+    const float y = (float)ffSweepPwm[index];
+    sumX += x;
+    sumY += y;
+    sumXX += x * x;
+    sumXY += x * y;
+  }
+
+  const float n = (float)ffSweepPointCount;
+  const float denominator = n * sumXX - sumX * sumX;
+  if (fabs(denominator) < 0.0001f) {
+    Serial.println(F("ERR ffsweep cannot fit model"));
+    return;
+  }
+
+  const float m = (n * sumXY - sumX * sumY) / denominator;
+  const float b = (sumY - m * sumX) / n;
+  const float meanY = sumY / n;
+  float ssResidual = 0.0f;
+  float ssTotal = 0.0f;
+  for (uint8_t index = 0; index < ffSweepPointCount; index++) {
+    const float predictedY = m * ffSweepVacuumKpa[index] + b;
+    const float residual = (float)ffSweepPwm[index] - predictedY;
+    const float total = (float)ffSweepPwm[index] - meanY;
+    ssResidual += residual * residual;
+    ssTotal += total * total;
+  }
+  const float r2 = fabs(ssTotal) < 0.0001f ? 1.0f : 1.0f - ssResidual / ssTotal;
+
+  feedforwardM = m;
+  feedforwardB = b;
+  feedforwardEnabled = true;
+  Serial.println(F("OK ffsweep complete"));
+  printFeedforwardModel(m, b, r2, ffSweepPointCount);
+}
+
+void startFeedforwardSweep(float minimumKpa) {
+  ffSweepPointCount = 0;
+  ffSweepCurrentPwm = PUMP_MAX_PWM;
+  ffSweepMinimumKpa = max(0.0f, minimumKpa);
+  setVacGood(false);
+  setReleaseDone(false);
+  setSolenoid(true);
+  setPump(ffSweepCurrentPwm);
+  enterState(STATE_FFSWEEP);
+  Serial.print(F("OK ffsweep started min_kpa="));
+  Serial.println(ffSweepMinimumKpa, 2);
+}
+
+void stopFeedforwardSweep() {
+  setPump(PUMP_OFF_PWM);
+  setSolenoid(false);
+  enterState(STATE_IDLE);
+  Serial.println(F("OK ffsweep stopped"));
+}
+
+void updateFeedforwardSweep() {
+  if (state != STATE_FFSWEEP) return;
+
+  const unsigned long holdMs = ffSweepPointCount == 0 ? FFSWEEP_FIRST_HOLD_MS : FFSWEEP_STEP_HOLD_MS;
+  if (millis() - stateStartedMs < holdMs) return;
+
+  if (ffSweepPointCount < FFSWEEP_MAX_POINTS) {
+    ffSweepPwm[ffSweepPointCount] = ffSweepCurrentPwm;
+    ffSweepVacuumKpa[ffSweepPointCount] = vacuumKpa;
+    ffSweepPointCount++;
+  }
+
+  Serial.print(F("FFSWEEP_POINT pwm="));
+  Serial.print(ffSweepCurrentPwm);
+  Serial.print(F(" vacuum_kpa="));
+  Serial.println(vacuumKpa, 2);
+
+  if (vacuumKpa <= ffSweepMinimumKpa || ffSweepCurrentPwm < 5 || ffSweepPointCount >= FFSWEEP_MAX_POINTS) {
+    finishFeedforwardSweep();
+    return;
+  }
+
+  ffSweepCurrentPwm -= 5;
+  setPump(ffSweepCurrentPwm);
+  stateStartedMs = millis();
 }
 
 void startAutotune(float targetKpa) {
@@ -697,6 +837,32 @@ void handleCommand(char *line) {
       Serial.println(F("ERR expected PID <kp> <ki> <kd>"));
     }
   }
+  else if (strcmp(command, "FEEDFORWARD") == 0 || strcmp(command, "FF") == 0) {
+    char *value = strtok_r(NULL, " ,=\t", &context);
+    if (value != NULL && strcmp(value, "OFF") == 0) {
+      feedforwardEnabled = false;
+      Serial.println(F("OK feedforward off"));
+    }
+    else if (value != NULL && strcmp(value, "STATUS") == 0) {
+      printFeedforwardModel(feedforwardM, feedforwardB, feedforwardEnabled ? 1.0f : 0.0f, 0);
+    }
+    else if (value != NULL) {
+      char *bValue = strtok_r(NULL, " ,=\t", &context);
+      if (bValue != NULL) {
+        feedforwardM = atof(value);
+        feedforwardB = atof(bValue);
+        feedforwardEnabled = true;
+        Serial.println(F("OK feedforward updated"));
+        printFeedforwardModel(feedforwardM, feedforwardB, 1.0f, 0);
+      }
+      else {
+        Serial.println(F("ERR expected FEEDFORWARD <m> <b>|OFF|STATUS"));
+      }
+    }
+    else {
+      Serial.println(F("ERR expected FEEDFORWARD <m> <b>|OFF|STATUS"));
+    }
+  }
   else if (strcmp(command, "PIDRUN") == 0) {
     char *value = strtok_r(NULL, " ,=\t", &context);
     if (value != NULL && strcmp(value, "OFF") == 0) {
@@ -730,7 +896,15 @@ void handleCommand(char *line) {
       }
       feedforwardValue = strtok_r(NULL, " ,=\t", &context);
       pidrunMinPwm = minValue != NULL ? (uint8_t)clampFloat(atof(minValue), PUMP_OFF_PWM, PUMP_MAX_PWM) : PUMP_HOLD_MIN_PWM;
-      pidrunFeedforwardPwm = feedforwardValue != NULL ? (uint8_t)clampFloat(atof(feedforwardValue), pidrunMinPwm, PUMP_MAX_PWM) : pidrunMinPwm;
+      if (feedforwardValue != NULL && strcmp(feedforwardValue, "FEEDFORWARD") == 0) {
+        pidrunFeedforwardPwm = feedforwardPwmForKpa(serialSetpointKpa, pidrunMinPwm);
+      }
+      else if (feedforwardValue != NULL) {
+        pidrunFeedforwardPwm = (uint8_t)clampFloat(atof(feedforwardValue), pidrunMinPwm, PUMP_MAX_PWM);
+      }
+      else {
+        pidrunFeedforwardPwm = feedforwardPwmForKpa(serialSetpointKpa, pidrunMinPwm);
+      }
       setVacGood(false);
       setReleaseDone(false);
       setSolenoid(pidrunSolenoidOpen);
@@ -747,6 +921,16 @@ void handleCommand(char *line) {
     }
     else {
       Serial.println(F("ERR expected PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] [feedforward_pwm] or PIDRUN OFF"));
+    }
+  }
+  else if (strcmp(command, "FFSWEEP") == 0) {
+    char *value = strtok_r(NULL, " ,=\t", &context);
+    if (value != NULL && strcmp(value, "STOP") == 0) {
+      stopFeedforwardSweep();
+    }
+    else {
+      const float minimumKpa = value != NULL ? atof(value) : RELEASE_CLEAR_KPA;
+      startFeedforwardSweep(minimumKpa);
     }
   }
   else if (strcmp(command, "AUTOTUNE") == 0) {
@@ -883,6 +1067,7 @@ void loop() {
   updateRequests();
   readSerial();
   updateHandshakeState();
+  updateFeedforwardSweep();
   updateAutotune();
   streamStatusIfNeeded();
 }
