@@ -45,6 +45,8 @@ const bool DEFAULT_FEEDFORWARD_ENABLED = true;
 const float DEFAULT_FEEDFORWARD_M = 6.893994f;
 const float DEFAULT_FEEDFORWARD_B = 37.668224;
 const double DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM = 15.0;
+const uint8_t DEFAULT_FFPID_MIN_PWM = 80;
+const bool DEFAULT_FFPID_LOG = false;
 
 const unsigned long ANALOG_SAMPLE_MS = 10;
 const unsigned long PID_SAMPLE_MS = 50;
@@ -118,6 +120,7 @@ uint8_t pidrunMinPwm = PUMP_HOLD_MIN_PWM;
 uint8_t pidrunFeedforwardPwm = PUMP_OFF_PWM;
 bool pidrunUseFeedforwardTrim = false;
 double pidrunFeedforwardTrimPwm = DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM;
+bool pidrunLog = false;
 bool feedforwardEnabled = DEFAULT_FEEDFORWARD_ENABLED;
 float feedforwardM = DEFAULT_FEEDFORWARD_M;
 float feedforwardB = DEFAULT_FEEDFORWARD_B;
@@ -366,7 +369,16 @@ uint8_t computePumpPidFeedforwardTrim(float targetKpa, uint8_t minimumPwm, uint8
   pumpPid.Compute();
 
   const double commandedPwm = (double)feedforwardPwm + pidOutputPwm;
-  return (uint8_t)clampDouble(commandedPwm, minimumPwm, PUMP_MAX_PWM);
+  const uint8_t clampedPwm = (uint8_t)clampDouble(commandedPwm, minimumPwm, PUMP_MAX_PWM);
+  if (pidrunLog) {
+    Serial.print(F("FFPID_LOG setpoint_kpa="));
+    Serial.print(targetKpa, 2);
+    Serial.print(F(" pump_pwm="));
+    Serial.print(clampedPwm);
+    Serial.print(F(" sensor_kpa="));
+    Serial.println(vacuumKpa, 2);
+  }
+  return clampedPwm;
 }
 
 void updateRequests() {
@@ -491,6 +503,8 @@ void printHelp() {
   Serial.println(F("  PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] [feedforward_pwm]"));
   Serial.println(F("  PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] FEEDFORWARD [trim_pwm]"));
   Serial.println(F("  PIDRUN OFF"));
+  Serial.println(F("  FFPID [kPa] [LOG]"));
+  Serial.println(F("  FFPID OFF"));
   Serial.println(F("  FFSWEEP [min_kPa]"));
   Serial.println(F("  FFSWEEP STOP"));
   Serial.println(F("  FEEDFORWARD <m> <b>|OFF|STATUS"));
@@ -550,6 +564,8 @@ void printStatus() {
     Serial.print(pidrunFeedforwardTrimPwm, 2);
     Serial.print(F(" pid_trim_pwm="));
     Serial.print(pidOutputPwm, 2);
+    Serial.print(F(" pidrun_log="));
+    Serial.print(pidrunLog ? 1 : 0);
   }
   Serial.print(F(" fault=\""));
   Serial.print(faultText);
@@ -635,6 +651,43 @@ void printFeedforwardModel(float m, float b, float r2, uint8_t points) {
   Serial.print(r2, 6);
   Serial.print(F(" points="));
   Serial.println(points);
+}
+
+void startFeedforwardPid(float targetKpa, bool logEnabled) {
+  serialSetpointKpa = clampFloat(targetKpa, POT_SETPOINT_MIN_KPA, POT_SETPOINT_MAX_KPA);
+  setpointSource = SETPOINT_FROM_SERIAL;
+  pidrunSolenoidOpen = true;
+  pidrunMinPwm = DEFAULT_FFPID_MIN_PWM;
+  pidrunFeedforwardPwm = feedforwardPwmForKpa(serialSetpointKpa, pidrunMinPwm);
+  pidrunUseFeedforwardTrim = feedforwardEnabled;
+  pidrunFeedforwardTrimPwm = DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM;
+  pidrunLog = logEnabled;
+  setVacGood(false);
+  setReleaseDone(false);
+  setSolenoid(pidrunSolenoidOpen);
+  setPump(pidrunFeedforwardPwm);
+  enterState(STATE_PIDRUN);
+
+  Serial.print(F("OK ffpid target_kpa="));
+  Serial.print(serialSetpointKpa, 2);
+  Serial.print(F(" min_pwm="));
+  Serial.print(pidrunMinPwm);
+  Serial.print(F(" feedforward_pwm="));
+  Serial.print(pidrunFeedforwardPwm);
+  Serial.print(F(" trim_pwm="));
+  Serial.print(pidrunFeedforwardTrimPwm, 2);
+  Serial.print(F(" log="));
+  Serial.println(pidrunLog ? 1 : 0);
+}
+
+void stopPidRun(const __FlashStringHelper *message) {
+  pidrunLog = false;
+  setPump(PUMP_OFF_PWM);
+  setSolenoid(false);
+  setVacGood(false);
+  setReleaseDone(false);
+  enterState(STATE_IDLE);
+  Serial.println(message);
 }
 
 void finishFeedforwardSweep() {
@@ -915,12 +968,7 @@ void handleCommand(char *line) {
   else if (strcmp(command, "PIDRUN") == 0) {
     char *value = strtok_r(NULL, " ,=\t", &context);
     if (value != NULL && strcmp(value, "OFF") == 0) {
-      setPump(PUMP_OFF_PWM);
-      setSolenoid(false);
-      setVacGood(false);
-      setReleaseDone(false);
-      enterState(STATE_IDLE);
-      Serial.println(F("OK pidrun off"));
+      stopPidRun(F("OK pidrun off"));
     }
     else if (value != NULL) {
       char *solenoidValue = strtok_r(NULL, " ,=\t", &context);
@@ -931,6 +979,7 @@ void handleCommand(char *line) {
       pidrunSolenoidOpen = true;
       pidrunUseFeedforwardTrim = false;
       pidrunFeedforwardTrimPwm = DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM;
+      pidrunLog = false;
       if (solenoidValue != NULL &&
           (strcmp(solenoidValue, "OPEN") == 0 ||
            strcmp(solenoidValue, "ON") == 0 ||
@@ -983,6 +1032,33 @@ void handleCommand(char *line) {
     }
     else {
       Serial.println(F("ERR expected PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] [feedforward_pwm|FEEDFORWARD] [trim_pwm] or PIDRUN OFF"));
+    }
+  }
+  else if (strcmp(command, "FFPID") == 0) {
+    char *value = strtok_r(NULL, " ,=\t", &context);
+    if (value != NULL && strcmp(value, "OFF") == 0) {
+      stopPidRun(F("OK ffpid off"));
+    }
+    else if (!feedforwardEnabled) {
+      Serial.println(F("ERR feedforward disabled"));
+    }
+    else {
+      bool logEnabled = DEFAULT_FFPID_LOG;
+      float targetKpa = setpointKpa;
+      if (value != NULL) {
+        if (strcmp(value, "LOG") == 0 || strcmp(value, "TRUE") == 0 ||
+            strcmp(value, "ON") == 0 || strcmp(value, "1") == 0) {
+          logEnabled = true;
+        }
+        else {
+          targetKpa = atof(value);
+          char *logValue = strtok_r(NULL, " ,=\t", &context);
+          logEnabled = logValue != NULL &&
+                       (strcmp(logValue, "LOG") == 0 || strcmp(logValue, "TRUE") == 0 ||
+                        strcmp(logValue, "ON") == 0 || strcmp(logValue, "1") == 0);
+        }
+      }
+      startFeedforwardPid(targetKpa, logEnabled);
     }
   }
   else if (strcmp(command, "FFSWEEP") == 0) {

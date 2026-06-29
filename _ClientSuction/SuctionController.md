@@ -112,6 +112,8 @@ Commands are line based and case insensitive. End each command with newline.
 | `PIDRUN <kPa> OPEN <min_pwm> <feedforward_pwm>` | Enter bench PID mode with a hard output floor and starting pump PWM. For example, `PIDRUN 10 OPEN 80 108` keeps the pump at or above PWM 80 and starts near the suspended-card 10 kPa operating point. |
 | `PIDRUN <kPa> OPEN <min_pwm> FEEDFORWARD [trim_pwm]` | Enter bench PID mode, calculate the base pump PWM from the active feedforward model, then apply signed PID trim around that base. `trim_pwm` defaults to `DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM`; for example, `15` allows `feedforward_pwm +/- 15 PWM`. |
 | `PIDRUN OFF` | Stop serial bench PID mode and return to idle. |
+| `FFPID [kPa] [LOG]` | Convenience command for feedforward PID mode with solenoid open, default minimum PWM, default signed trim window, and the active feedforward model. If `kPa` is omitted, the current setpoint is used. `LOG` prints `setpoint_kpa`, `pump_pwm`, and `sensor_kpa` once per PID sample. |
+| `FFPID OFF` | Stop feedforward PID mode and return to idle. |
 | `FFSWEEP [min_kPa]` | Open the solenoid, run PWM 255 for 10 seconds, then step down by 5 every 2 seconds until the measured vacuum is at or below `min_kPa` or the sweep reaches PWM 0. Default minimum is 2.0 kPa. |
 | `FFSWEEP STOP` | Abort an active feedforward sweep and return to idle. |
 | `FEEDFORWARD <m> <b>` | Store a feedforward model in RAM as `PWM = m * target_kPa + b` until reset. To persist the model, edit `DEFAULT_FEEDFORWARD_M` and `DEFAULT_FEEDFORWARD_B` in the sketch. |
