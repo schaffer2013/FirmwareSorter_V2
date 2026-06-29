@@ -105,6 +105,10 @@ Commands are line based and case insensitive. End each command with newline.
 | `SOURCE SERIAL` | Use temporary serial setpoint until reset or `SOURCE POT`. |
 | `SETPOINT <kPa>` | Set the temporary serial setpoint and select serial source. |
 | `PID <kp> <ki> <kd>` | Set PID gains in RAM and apply them to the `PID` object. |
+| `PIDRUN <kPa>` | Enter serial bench PID mode, energize the solenoid, and continuously control pump vacuum to the target. |
+| `PIDRUN <kPa> CLOSED` | Enter serial bench PID mode with the solenoid closed, useful for reservoir-side tuning. |
+| `PIDRUN <kPa> OPEN <min_pwm> <feedforward_pwm>` | Enter bench PID mode with a hard output floor and starting pump PWM. For example, `PIDRUN 10 OPEN 80 108` keeps the pump at or above PWM 80 and starts near the suspended-card 10 kPa operating point. |
+| `PIDRUN OFF` | Stop serial bench PID mode and return to idle. |
 | `AUTOTUNE <kPa>` | Start a Serial-only autotune around the target vacuum. The suction path should be sealed before running this. |
 | `AUTOTUNE STOP` | Abort autotune. |
 | `MANUAL PUMP <0-255>` | Enter manual mode and force pump PWM. Bench test only. |

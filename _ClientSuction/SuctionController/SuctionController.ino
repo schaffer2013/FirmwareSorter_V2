@@ -69,6 +69,7 @@ enum ControllerState {
   STATE_RELEASE,
   STATE_FAULT,
   STATE_MANUAL,
+  STATE_PIDRUN,
   STATE_AUTOTUNE
 };
 
@@ -99,6 +100,9 @@ bool releaseDoneAsserted = false;
 bool streamStatus = false;
 bool pickRequest = false;
 bool releaseRequest = false;
+bool pidrunSolenoidOpen = true;
+uint8_t pidrunMinPwm = PUMP_HOLD_MIN_PWM;
+uint8_t pidrunFeedforwardPwm = PUMP_OFF_PWM;
 
 unsigned long stateStartedMs = 0;
 unsigned long lastAnalogMs = 0;
@@ -196,6 +200,7 @@ const char *stateName() {
     case STATE_RELEASE: return "RELEASE";
     case STATE_FAULT: return "FAULT";
     case STATE_MANUAL: return "MANUAL";
+    case STATE_PIDRUN: return "PIDRUN";
     case STATE_AUTOTUNE: return "AUTOTUNE";
   }
   return "UNKNOWN";
@@ -209,7 +214,7 @@ void enterState(ControllerState nextState) {
   state = nextState;
   stateStartedMs = millis();
 
-  if (nextState == STATE_PICK || nextState == STATE_HOLD) {
+  if (nextState == STATE_PICK || nextState == STATE_HOLD || nextState == STATE_PIDRUN) {
     resetPidState();
   }
   else {
@@ -292,12 +297,12 @@ void updateAnalog() {
   }
 }
 
-uint8_t computePumpPid(float targetKpa, uint8_t minimumPwm) {
+uint8_t computePumpPid(float targetKpa, uint8_t minimumPwm, bool alwaysMinimum) {
   const unsigned long now = millis();
   if (now - lastPidMs < PID_SAMPLE_MS) return pumpPwm;
   lastPidMs = now;
 
-  const uint8_t lowerLimit = vacuumKpa < targetKpa - VAC_GOOD_BAND_KPA ? minimumPwm : PUMP_OFF_PWM;
+  const uint8_t lowerLimit = (alwaysMinimum || vacuumKpa < targetKpa - VAC_GOOD_BAND_KPA) ? minimumPwm : PUMP_OFF_PWM;
   pidInputKpa = vacuumKpa;
   pidSetpointKpa = targetKpa;
   pumpPid.SetOutputLimits(lowerLimit, PUMP_MAX_PWM);
@@ -315,6 +320,12 @@ void updateHandshakeState() {
   const unsigned long now = millis();
 
   if (state == STATE_MANUAL || state == STATE_AUTOTUNE) return;
+  if (state == STATE_PIDRUN) {
+    setSolenoid(pidrunSolenoidOpen);
+    setVacGood(vacuumKpa >= setpointKpa - VAC_GOOD_BAND_KPA);
+    setPump(computePumpPid(setpointKpa, pidrunMinPwm, true));
+    return;
+  }
 
   if (releaseRequest && state != STATE_RELEASE) {
     setPump(PUMP_OFF_PWM);
@@ -349,7 +360,7 @@ void updateHandshakeState() {
       }
 
       setSolenoid(false);
-      setPump(computePumpPid(setpointKpa, PUMP_PICK_MIN_PWM));
+      setPump(computePumpPid(setpointKpa, PUMP_PICK_MIN_PWM, false));
 
       if (vacuumKpa >= setpointKpa - VAC_GOOD_BAND_KPA) {
         setVacGood(true);
@@ -370,7 +381,7 @@ void updateHandshakeState() {
 
       setSolenoid(false);
       setVacGood(vacuumKpa >= setpointKpa - VAC_GOOD_BAND_KPA);
-      setPump(computePumpPid(setpointKpa, PUMP_HOLD_MIN_PWM));
+      setPump(computePumpPid(setpointKpa, PUMP_HOLD_MIN_PWM, false));
       break;
 
     case STATE_RELEASE:
@@ -398,6 +409,7 @@ void updateHandshakeState() {
       break;
 
     case STATE_MANUAL:
+    case STATE_PIDRUN:
     case STATE_AUTOTUNE:
       break;
   }
@@ -412,6 +424,8 @@ void printHelp() {
   Serial.println(F("  SOURCE POT|SERIAL"));
   Serial.println(F("  SETPOINT <kPa>"));
   Serial.println(F("  PID <kp> <ki> <kd>"));
+  Serial.println(F("  PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] [feedforward_pwm]"));
+  Serial.println(F("  PIDRUN OFF"));
   Serial.println(F("  AUTOTUNE <kPa>"));
   Serial.println(F("  AUTOTUNE STOP"));
   Serial.println(F("  MANUAL PUMP <0-255|ON|OFF>"));
@@ -451,6 +465,12 @@ void printStatus() {
   Serial.print(ki, 4);
   Serial.print(F(" kd="));
   Serial.print(kd, 4);
+  if (state == STATE_PIDRUN) {
+    Serial.print(F(" pidrun_min_pwm="));
+    Serial.print(pidrunMinPwm);
+    Serial.print(F(" pidrun_ff_pwm="));
+    Serial.print(pidrunFeedforwardPwm);
+  }
   Serial.print(F(" fault=\""));
   Serial.print(faultText);
   Serial.println(F("\""));
@@ -675,6 +695,58 @@ void handleCommand(char *line) {
     }
     else {
       Serial.println(F("ERR expected PID <kp> <ki> <kd>"));
+    }
+  }
+  else if (strcmp(command, "PIDRUN") == 0) {
+    char *value = strtok_r(NULL, " ,=\t", &context);
+    if (value != NULL && strcmp(value, "OFF") == 0) {
+      setPump(PUMP_OFF_PWM);
+      setSolenoid(false);
+      setVacGood(false);
+      setReleaseDone(false);
+      enterState(STATE_IDLE);
+      Serial.println(F("OK pidrun off"));
+    }
+    else if (value != NULL) {
+      char *solenoidValue = strtok_r(NULL, " ,=\t", &context);
+      char *minValue = NULL;
+      char *feedforwardValue = NULL;
+      serialSetpointKpa = clampFloat(atof(value), POT_SETPOINT_MIN_KPA, POT_SETPOINT_MAX_KPA);
+      setpointSource = SETPOINT_FROM_SERIAL;
+      pidrunSolenoidOpen = true;
+      if (solenoidValue != NULL &&
+          (strcmp(solenoidValue, "OPEN") == 0 ||
+           strcmp(solenoidValue, "ON") == 0 ||
+           strcmp(solenoidValue, "CLOSED") == 0 ||
+           strcmp(solenoidValue, "CLOSE") == 0 ||
+           strcmp(solenoidValue, "OFF") == 0)) {
+        pidrunSolenoidOpen = !(strcmp(solenoidValue, "CLOSED") == 0 ||
+                               strcmp(solenoidValue, "CLOSE") == 0 ||
+                               strcmp(solenoidValue, "OFF") == 0);
+        minValue = strtok_r(NULL, " ,=\t", &context);
+      }
+      else {
+        minValue = solenoidValue;
+      }
+      feedforwardValue = strtok_r(NULL, " ,=\t", &context);
+      pidrunMinPwm = minValue != NULL ? (uint8_t)clampFloat(atof(minValue), PUMP_OFF_PWM, PUMP_MAX_PWM) : PUMP_HOLD_MIN_PWM;
+      pidrunFeedforwardPwm = feedforwardValue != NULL ? (uint8_t)clampFloat(atof(feedforwardValue), pidrunMinPwm, PUMP_MAX_PWM) : pidrunMinPwm;
+      setVacGood(false);
+      setReleaseDone(false);
+      setSolenoid(pidrunSolenoidOpen);
+      setPump(pidrunFeedforwardPwm);
+      enterState(STATE_PIDRUN);
+      Serial.print(F("OK pidrun target_kpa="));
+      Serial.print(serialSetpointKpa, 2);
+      Serial.print(F(" solenoid="));
+      Serial.print(pidrunSolenoidOpen ? F("OPEN") : F("CLOSED"));
+      Serial.print(F(" min_pwm="));
+      Serial.print(pidrunMinPwm);
+      Serial.print(F(" feedforward_pwm="));
+      Serial.println(pidrunFeedforwardPwm);
+    }
+    else {
+      Serial.println(F("ERR expected PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] [feedforward_pwm] or PIDRUN OFF"));
     }
   }
   else if (strcmp(command, "AUTOTUNE") == 0) {
