@@ -37,6 +37,14 @@ const float DEFAULT_SERIAL_SETPOINT_KPA = 25.0f;
 const float VAC_GOOD_BAND_KPA = 1.0f;
 const float RELEASE_CLEAR_KPA = 2.0f;
 
+// Persistent tuning defaults. Serial PID/FEEDFORWARD commands override these in RAM until reset.
+const double DEFAULT_PID_KP = 2.0;
+const double DEFAULT_PID_KI = 0.05;
+const double DEFAULT_PID_KD = 0.0;
+const bool DEFAULT_FEEDFORWARD_ENABLED = true;
+const float DEFAULT_FEEDFORWARD_M = 5.714286f;
+const float DEFAULT_FEEDFORWARD_B = 42.857143f;
+
 const unsigned long ANALOG_SAMPLE_MS = 10;
 const unsigned long PID_SAMPLE_MS = 50;
 const unsigned long STATUS_STREAM_MS = 250;
@@ -89,9 +97,9 @@ float vacuumKpa = 0.0f;
 float setpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
 float serialSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
 
-double kp = 8.0;
-double ki = 1.2;
-double kd = 0.15;
+double kp = DEFAULT_PID_KP;
+double ki = DEFAULT_PID_KI;
+double kd = DEFAULT_PID_KD;
 double pidInputKpa = 0.0;
 double pidSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
 double pidOutputPwm = 0.0;
@@ -107,9 +115,9 @@ bool releaseRequest = false;
 bool pidrunSolenoidOpen = true;
 uint8_t pidrunMinPwm = PUMP_HOLD_MIN_PWM;
 uint8_t pidrunFeedforwardPwm = PUMP_OFF_PWM;
-bool feedforwardEnabled = false;
-float feedforwardM = 0.0f;
-float feedforwardB = 0.0f;
+bool feedforwardEnabled = DEFAULT_FEEDFORWARD_ENABLED;
+float feedforwardM = DEFAULT_FEEDFORWARD_M;
+float feedforwardB = DEFAULT_FEEDFORWARD_B;
 
 unsigned long stateStartedMs = 0;
 unsigned long lastAnalogMs = 0;

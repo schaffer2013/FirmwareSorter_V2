@@ -8,6 +8,8 @@ The main operating rule is: Marlin asks for pick or release, and the Nano perfor
 
 The sketch uses the Arduino PID Library by Brett Beauregard. Install it in Arduino IDE with Library Manager as `PID` / `PID_v1`, or install it from `https://github.com/br3ttb/Arduino-PID-Library` before compiling [SuctionController.ino](SuctionController.ino).
 
+Persistent tuning defaults are near the top of [SuctionController.ino](SuctionController/SuctionController.ino): edit `DEFAULT_PID_KP`, `DEFAULT_PID_KI`, `DEFAULT_PID_KD`, `DEFAULT_FEEDFORWARD_ENABLED`, `DEFAULT_FEEDFORWARD_M`, and `DEFAULT_FEEDFORWARD_B`, then re-upload the sketch. Serial `PID` and `FEEDFORWARD` commands still override these values in RAM until reset.
+
 The autotune routine in this sketch is a local Serial-only relay test. It estimates gains, then applies them to Brett Beauregard's `PID` object with `SetTunings()`. After a successful autotune, the firmware prints a recordable line in this format:
 
 ```text
@@ -104,7 +106,7 @@ Commands are line based and case insensitive. End each command with newline.
 | `SOURCE POT` | Use potentiometer setpoint. This is also the power-on default. |
 | `SOURCE SERIAL` | Use temporary serial setpoint until reset or `SOURCE POT`. |
 | `SETPOINT <kPa>` | Set the temporary serial setpoint and select serial source. |
-| `PID <kp> <ki> <kd>` | Set PID gains in RAM and apply them to the `PID` object. |
+| `PID <kp> <ki> <kd>` | Set PID gains in RAM and apply them to the `PID` object until reset. To persist gains, edit the `DEFAULT_PID_*` constants in the sketch. |
 | `PIDRUN <kPa>` | Enter serial bench PID mode, energize the solenoid, and continuously control pump vacuum to the target. |
 | `PIDRUN <kPa> CLOSED` | Enter serial bench PID mode with the solenoid closed, useful for reservoir-side tuning. |
 | `PIDRUN <kPa> OPEN <min_pwm> <feedforward_pwm>` | Enter bench PID mode with a hard output floor and starting pump PWM. For example, `PIDRUN 10 OPEN 80 108` keeps the pump at or above PWM 80 and starts near the suspended-card 10 kPa operating point. |
@@ -112,7 +114,7 @@ Commands are line based and case insensitive. End each command with newline.
 | `PIDRUN OFF` | Stop serial bench PID mode and return to idle. |
 | `FFSWEEP [min_kPa]` | Open the solenoid, run PWM 255 for 10 seconds, then step down by 5 every 2 seconds until the measured vacuum is at or below `min_kPa` or the sweep reaches PWM 0. Default minimum is 2.0 kPa. |
 | `FFSWEEP STOP` | Abort an active feedforward sweep and return to idle. |
-| `FEEDFORWARD <m> <b>` | Store a feedforward model in RAM as `PWM = m * target_kPa + b`. |
+| `FEEDFORWARD <m> <b>` | Store a feedforward model in RAM as `PWM = m * target_kPa + b` until reset. To persist the model, edit `DEFAULT_FEEDFORWARD_M` and `DEFAULT_FEEDFORWARD_B` in the sketch. |
 | `FEEDFORWARD OFF` / `FEEDFORWARD STATUS` | Disable or print the current feedforward model. |
 | `AUTOTUNE <kPa>` | Start a Serial-only autotune around the target vacuum. The suction path should be sealed before running this. |
 | `AUTOTUNE STOP` | Abort autotune. |
