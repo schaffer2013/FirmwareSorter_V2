@@ -42,8 +42,8 @@ const double DEFAULT_PID_KP = 2.0;
 const double DEFAULT_PID_KI = 0.05;
 const double DEFAULT_PID_KD = 0.0;
 const bool DEFAULT_FEEDFORWARD_ENABLED = true;
-const float DEFAULT_FEEDFORWARD_M = 5.714286f;
-const float DEFAULT_FEEDFORWARD_B = 42.857143f;
+const float DEFAULT_FEEDFORWARD_M = 6.893994f;
+const float DEFAULT_FEEDFORWARD_B = 37.668224;
 
 const unsigned long ANALOG_SAMPLE_MS = 10;
 const unsigned long PID_SAMPLE_MS = 50;
