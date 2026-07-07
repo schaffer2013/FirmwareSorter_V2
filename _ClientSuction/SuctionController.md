@@ -6,7 +6,7 @@ The main operating rule is: Marlin asks for pick or release, and the Nano perfor
 
 ## Firmware Dependency
 
-The sketch uses the Arduino PID Library by Brett Beauregard. Install it in Arduino IDE with Library Manager as `PID` / `PID_v1`, or install it from `https://github.com/br3ttb/Arduino-PID-Library` before compiling [SuctionController.ino](SuctionController.ino).
+The sketch uses the Arduino PID Library by Brett Beauregard and the U8g2 display library for the SSD1306 text screen. Install them in Arduino IDE with Library Manager as `PID` / `PID_v1` and `U8g2`, or install the PID library from `https://github.com/br3ttb/Arduino-PID-Library` before compiling [SuctionController.ino](SuctionController.ino).
 
 Persistent tuning defaults are near the top of [SuctionController.ino](SuctionController/SuctionController.ino): edit `DEFAULT_PID_KP`, `DEFAULT_PID_KI`, `DEFAULT_PID_KD`, `DEFAULT_FEEDFORWARD_ENABLED`, `DEFAULT_FEEDFORWARD_M`, `DEFAULT_FEEDFORWARD_B`, and `DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM`, then re-upload the sketch. Serial `PID`, `FEEDFORWARD`, and `PIDRUN` commands still override these values in RAM until reset.
 
@@ -56,10 +56,74 @@ The documented Marlin-side baseline from the existing SortingMachineArray notes 
 | D9 | `PUMP_PWM` | PWM output to pump MOSFET gate driver path. |
 | A0 | `VAC_SENSOR` | Analog input from MPXV5050VC6T1 output. |
 | A1 | `SETPOINT_POT` | Potentiometer wiper for the default vacuum setpoint. |
+| A4 / SDA | `OLED_SDA` | SSD1306 I2C data. |
+| A5 / SCL | `OLED_SCL` | SSD1306 I2C clock. |
 | 5V | `+5V_LOGIC` | Regulated 5 V for Nano and sensor. |
 | GND | `GND` | Logic and load supply common. |
 
 USB Serial is optional. The hardware handshake must work without a USB cable or Serial host attached.
+
+### Current Bench Wiring With XY-MOS Modules
+
+This is the minimal serial-tuning setup when the pump and solenoid are each driven by an XY-MOS module. Module labels vary; treat `PWM`, `SIG`, and `IN` as the control input, and treat `OUT` or `LOAD` terminals as the switched load output.
+
+Common grounds:
+
+```text
+Nano GND -> pump XY-MOS signal GND
+Nano GND -> solenoid XY-MOS signal GND
+Nano GND -> load power supply negative
+Nano GND -> pressure sensor GND
+```
+
+Pressure sensor:
+
+```text
+MPXV5050 Vs   -> Nano 5V
+MPXV5050 GND  -> Nano GND
+MPXV5050 Vout -> Nano A0
+```
+
+Pump XY-MOS module:
+
+```text
+Load power supply + -> pump XY-MOS V+ / DC+
+Load power supply - -> pump XY-MOS V- / DC-
+Pump +              -> pump XY-MOS OUT+ / LOAD+
+Pump -              -> pump XY-MOS OUT- / LOAD-
+Nano D9             -> pump XY-MOS PWM / SIG / IN
+Nano GND            -> pump XY-MOS GND
+```
+
+Solenoid XY-MOS module:
+
+```text
+Load power supply + -> solenoid XY-MOS V+ / DC+
+Load power supply - -> solenoid XY-MOS V- / DC-
+Solenoid +          -> solenoid XY-MOS OUT+ / LOAD+
+Solenoid -          -> solenoid XY-MOS OUT- / LOAD-
+Nano D3             -> solenoid XY-MOS PWM / SIG / IN
+Nano GND            -> solenoid XY-MOS GND
+```
+
+If the XY-MOS signal header has a `VCC` pin, connect it to Nano 5V only if the specific module requires logic-side power. The control signal still needs a shared ground either way.
+
+With only one flyback diode available, place it across the solenoid coil:
+
+```text
+Diode cathode / stripe side -> solenoid +
+Diode anode / non-stripe    -> solenoid -
+```
+
+For serial-only tuning, these pins can remain disconnected:
+
+```text
+A1 setpoint potentiometer
+D4 pick request
+D5 release request
+D6 vacuum good
+D7 release done
+```
 
 ## Pneumatic Behavior
 
@@ -86,9 +150,17 @@ Release request takes priority over pick request. If both are asserted at once, 
 
 The potentiometer is the default setpoint source after every power cycle.
 
+The potentiometer setpoint is intentionally delayed: after the knob moves, the mapped setpoint must remain stable for 10 seconds before the firmware confirms and uses the new setpoint. This keeps setpoint noise or an accidental bump from immediately changing pump behavior. Serial setpoints still apply immediately.
+
 The Serial interface can temporarily select a serial setpoint with `SOURCE SERIAL` and `SETPOINT <kPa>`. This is intentionally volatile. It is not stored in EEPROM, so rebooting the Nano returns control to the potentiometer.
 
 The setpoint is expressed as positive vacuum in kPa. For example, `25.0 kPa` means 25 kPa of suction below ambient pressure, not positive pressure.
+
+## SSD1306 Screen
+
+The HiLetgo SSD1306 module is treated as a 128x64 I2C display at the normal SSD1306 I2C address. Wire `SDA` to Nano A4, `SCL` to Nano A5, `VCC` to 5 V, and `GND` to ground.
+
+At power-on, the screen turns on for 5 minutes and cycles through compact status pages. Confirmed setpoint changes also wake the screen for 5 minutes and show the previous and new setpoints. The screen can be manually woken from Serial with `SCREEN ON` or `SCREEN STATS [seconds]`, and blanked with `SCREEN OFF`.
 
 ## Serial Interface
 
@@ -103,6 +175,8 @@ Commands are line based and case insensitive. End each command with newline.
 | `SENSOR` | Print the latest sensor sample with raw ADC, filtered ADC, voltage, kPa, and psi. |
 | `SENSOR <count>` | Print up to the last 32 sensor samples from the rolling history buffer. Samples are captured every 10 ms. |
 | `STREAM ON` / `STREAM OFF` | Enable or disable periodic status lines. |
+| `SCREEN ON` / `SCREEN STATS [seconds]` | Turn on the SSD1306 and cycle stats. If seconds is omitted, the screen stays on for 5 minutes. `DISPLAY` and `OLED` are accepted aliases for `SCREEN`. |
+| `SCREEN OFF` | Blank and power-save the SSD1306. |
 | `SOURCE POT` | Use potentiometer setpoint. This is also the power-on default. |
 | `SOURCE SERIAL` | Use temporary serial setpoint until reset or `SOURCE POT`. |
 | `SETPOINT <kPa>` | Set the temporary serial setpoint and select serial source. |

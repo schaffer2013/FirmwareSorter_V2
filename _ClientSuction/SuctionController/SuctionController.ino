@@ -1,9 +1,12 @@
 // Arduino Nano suction controller for Marlin/SKR pick-and-release handshake.
 // Requires Brett Beauregard's Arduino PID Library: https://github.com/br3ttb/Arduino-PID-Library
+// Requires U8g2 for U8x8 SSD1306 text display support.
 // D6/D7 are active-low open-drain style outputs: never drive these pins HIGH.
 
 #include <Arduino.h>
 #include <PID_v1.h>
+#include <U8x8lib.h>
+#include <Wire.h>
 #include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
@@ -55,6 +58,10 @@ const unsigned long PICK_TIMEOUT_MS = 5000;
 const unsigned long RELEASE_MIN_MS = 150;
 const unsigned long RELEASE_MAX_MS = 1500;
 const unsigned long AUTOTUNE_TIMEOUT_MS = 60000;
+const unsigned long POT_SETPOINT_CONFIRM_MS = 10000;
+const unsigned long SCREEN_ON_MS = 300000;
+const unsigned long SCREEN_REFRESH_MS = 500;
+const unsigned long SCREEN_STAT_PAGE_MS = 3000;
 
 const uint8_t PUMP_OFF_PWM = 0;
 const uint8_t PUMP_MAX_PWM = 255;
@@ -73,6 +80,7 @@ const uint8_t FFSWEEP_MAX_POINTS = 52;
 const uint8_t AUTOTUNE_LOW_PWM = 70;
 const uint8_t AUTOTUNE_HIGH_PWM = 220;
 const float AUTOTUNE_BAND_KPA = 1.5f;
+const float POT_SETPOINT_CHANGE_KPA = 0.5f;
 const unsigned long FFSWEEP_FIRST_HOLD_MS = 10000;
 const unsigned long FFSWEEP_STEP_HOLD_MS = 2000;
 
@@ -93,12 +101,23 @@ enum SetpointSource {
   SETPOINT_FROM_SERIAL
 };
 
+enum ScreenMode {
+  SCREEN_MODE_OFF,
+  SCREEN_MODE_STATS,
+  SCREEN_MODE_SETPOINT
+};
+
 ControllerState state = STATE_IDLE;
 SetpointSource setpointSource = SETPOINT_FROM_POT;
+ScreenMode screenMode = SCREEN_MODE_OFF;
 
 float vacuumKpa = 0.0f;
 float setpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
 float serialSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
+float confirmedPotSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
+float pendingPotSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
+float lastDisplayedSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
+float previousDisplayedSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
 
 double kp = DEFAULT_PID_KP;
 double ki = DEFAULT_PID_KI;
@@ -129,6 +148,12 @@ unsigned long stateStartedMs = 0;
 unsigned long lastAnalogMs = 0;
 unsigned long lastPidMs = 0;
 unsigned long lastStatusMs = 0;
+unsigned long pendingPotSetpointSinceMs = 0;
+unsigned long screenActiveUntilMs = 0;
+unsigned long screenWindowStartedMs = 0;
+unsigned long lastScreenRefreshMs = 0;
+bool screenAvailable = false;
+bool screenPowered = false;
 
 uint16_t sensorSamples[FILTER_SAMPLES];
 uint8_t sensorSampleIndex = 0;
@@ -143,6 +168,11 @@ uint8_t sensorHistoryCount = 0;
 char serialBuffer[SERIAL_BUFFER_SIZE];
 uint8_t serialBufferIndex = 0;
 char faultText[48] = "none";
+
+U8X8_SSD1306_128X64_NONAME_HW_I2C screen(U8X8_PIN_NONE);
+
+const char *stateName();
+const char *sourceName();
 
 float autotuneTargetKpa = 25.0f;
 bool autotuneHighPhase = true;
@@ -178,6 +208,147 @@ uint8_t feedforwardPwmForKpa(float targetKpa, uint8_t minimumPwm) {
   if (!feedforwardEnabled) return minimumPwm;
   const float modeledPwm = feedforwardM * targetKpa + feedforwardB;
   return (uint8_t)clampFloat(modeledPwm, minimumPwm, PUMP_MAX_PWM);
+}
+
+float potRawToSetpointKpa(int potRaw) {
+  const float ratio = (float)potRaw / ADC_COUNTS;
+  return POT_SETPOINT_MIN_KPA + ratio * (POT_SETPOINT_MAX_KPA - POT_SETPOINT_MIN_KPA);
+}
+
+void clearScreenLine(uint8_t row) {
+  screen.drawString(0, row, "                ");
+}
+
+void drawScreenText(uint8_t col, uint8_t row, const char *text) {
+  screen.drawString(col, row, text);
+}
+
+void drawScreenMetric(uint8_t row, const char *label, float value, const char *unit) {
+  char line[17];
+  char number[8];
+  dtostrf(value, 5, 1, number);
+  snprintf(line, sizeof(line), "%s%s%s", label, number, unit);
+  clearScreenLine(row);
+  drawScreenText(0, row, line);
+}
+
+void requestScreen(ScreenMode mode, unsigned long durationMs) {
+  if (!screenAvailable) return;
+  const unsigned long now = millis();
+  screenMode = mode;
+  screenActiveUntilMs = now + durationMs;
+  screenWindowStartedMs = now;
+  lastScreenRefreshMs = 0;
+  if (!screenPowered) {
+    screen.setPowerSave(0);
+    screenPowered = true;
+  }
+}
+
+void requestStatsScreen(unsigned long durationMs) {
+  requestScreen(SCREEN_MODE_STATS, durationMs);
+}
+
+void requestSetpointScreen(float previousKpa, float newKpa) {
+  previousDisplayedSetpointKpa = previousKpa;
+  lastDisplayedSetpointKpa = newKpa;
+  requestScreen(SCREEN_MODE_SETPOINT, SCREEN_ON_MS);
+}
+
+void stopScreen() {
+  if (!screenAvailable) return;
+  screenMode = SCREEN_MODE_OFF;
+  screenActiveUntilMs = 0;
+  if (screenPowered) {
+    screen.clearDisplay();
+    screen.setPowerSave(1);
+    screenPowered = false;
+  }
+}
+
+void drawStatsPage(uint8_t page) {
+  char line[17];
+  screen.clearDisplay();
+
+  switch (page) {
+    case 0:
+      drawScreenText(0, 0, "Suction Ctrl");
+      drawScreenText(0, 1, stateName());
+      drawScreenMetric(3, "Vac ", vacuumKpa, " kPa");
+      drawScreenMetric(5, "Set ", setpointKpa, " kPa");
+      break;
+
+    case 1:
+      drawScreenText(0, 0, "Setpoint");
+      snprintf(line, sizeof(line), "Source %-8s", sourceName());
+      drawScreenText(0, 2, line);
+      drawScreenMetric(4, "kPa ", setpointKpa, "");
+      drawScreenMetric(6, "psi ", kpaToPsi(setpointKpa), "");
+      break;
+
+    case 2:
+      drawScreenText(0, 0, "Outputs");
+      snprintf(line, sizeof(line), "Pump PWM %3u", pumpPwm);
+      drawScreenText(0, 2, line);
+      snprintf(line, sizeof(line), "Sol %s", solenoidOpen ? "OPEN" : "CLOSED");
+      drawScreenText(0, 4, line);
+      snprintf(line, sizeof(line), "Good %u Done %u", vacGoodAsserted ? 1 : 0, releaseDoneAsserted ? 1 : 0);
+      drawScreenText(0, 6, line);
+      break;
+
+    default:
+      drawScreenText(0, 0, "Inputs");
+      snprintf(line, sizeof(line), "Pick %u Rel %u", pickRequest ? 1 : 0, releaseRequest ? 1 : 0);
+      drawScreenText(0, 2, line);
+      drawScreenMetric(4, "Vac ", vacuumKpa, " kPa");
+      snprintf(line, sizeof(line), "Fault %-9s", faultText);
+      drawScreenText(0, 6, line);
+      break;
+  }
+}
+
+void drawSetpointScreen() {
+  screen.clearDisplay();
+  drawScreenText(0, 0, "Setpoint saved");
+  drawScreenMetric(2, "Old ", previousDisplayedSetpointKpa, " kPa");
+  drawScreenMetric(4, "New ", lastDisplayedSetpointKpa, " kPa");
+  drawScreenText(0, 6, sourceName());
+}
+
+void updateScreen() {
+  if (!screenAvailable || screenMode == SCREEN_MODE_OFF) return;
+
+  const unsigned long now = millis();
+  if ((long)(now - screenActiveUntilMs) >= 0) {
+    stopScreen();
+    return;
+  }
+
+  if (now - lastScreenRefreshMs < SCREEN_REFRESH_MS) return;
+  lastScreenRefreshMs = now;
+
+  if (!screenPowered) {
+    screen.setPowerSave(0);
+    screenPowered = true;
+  }
+
+  if (screenMode == SCREEN_MODE_SETPOINT) {
+    drawSetpointScreen();
+  }
+  else {
+    const uint8_t page = (uint8_t)(((now - screenWindowStartedMs) / SCREEN_STAT_PAGE_MS) % 4);
+    drawStatsPage(page);
+  }
+}
+
+void initializeScreen() {
+  screen.begin();
+  screenAvailable = true;
+  if (!screenAvailable) return;
+  screen.setFont(u8x8_font_chroma48medium8_r);
+  screen.setPowerSave(0);
+  screenPowered = true;
+  requestStatsScreen(SCREEN_ON_MS);
 }
 
 void setOpenDrainLow(uint8_t pin, bool asserted) {
@@ -252,6 +423,27 @@ const char *stateName() {
 
 const char *sourceName() {
   return setpointSource == SETPOINT_FROM_SERIAL ? "SERIAL" : "POT";
+}
+
+void applySerialSetpoint(float targetKpa) {
+  const float previousSetpointKpa = setpointKpa;
+  serialSetpointKpa = clampFloat(targetKpa, POT_SETPOINT_MIN_KPA, POT_SETPOINT_MAX_KPA);
+  setpointSource = SETPOINT_FROM_SERIAL;
+  setpointKpa = serialSetpointKpa;
+  if (fabs(previousSetpointKpa - setpointKpa) >= POT_SETPOINT_CHANGE_KPA) {
+    requestSetpointScreen(previousSetpointKpa, setpointKpa);
+  }
+}
+
+void selectPotSetpointSource() {
+  const float previousSetpointKpa = setpointKpa;
+  setpointSource = SETPOINT_FROM_POT;
+  pendingPotSetpointKpa = confirmedPotSetpointKpa;
+  pendingPotSetpointSinceMs = millis();
+  setpointKpa = confirmedPotSetpointKpa;
+  if (fabs(previousSetpointKpa - setpointKpa) >= POT_SETPOINT_CHANGE_KPA) {
+    requestSetpointScreen(previousSetpointKpa, setpointKpa);
+  }
 }
 
 void enterState(ControllerState nextState) {
@@ -336,8 +528,22 @@ void updateAnalog() {
 
   if (setpointSource == SETPOINT_FROM_POT) {
     const int potRaw = analogRead(PIN_SETPOINT_POT);
-    const float ratio = (float)potRaw / ADC_COUNTS;
-    setpointKpa = POT_SETPOINT_MIN_KPA + ratio * (POT_SETPOINT_MAX_KPA - POT_SETPOINT_MIN_KPA);
+    const float potSetpointKpa = potRawToSetpointKpa(potRaw);
+
+    if (fabs(potSetpointKpa - pendingPotSetpointKpa) >= POT_SETPOINT_CHANGE_KPA) {
+      pendingPotSetpointKpa = potSetpointKpa;
+      pendingPotSetpointSinceMs = now;
+    }
+    else if (fabs(pendingPotSetpointKpa - confirmedPotSetpointKpa) >= POT_SETPOINT_CHANGE_KPA &&
+             now - pendingPotSetpointSinceMs >= POT_SETPOINT_CONFIRM_MS) {
+      const float previousSetpointKpa = confirmedPotSetpointKpa;
+      confirmedPotSetpointKpa = pendingPotSetpointKpa;
+      setpointKpa = confirmedPotSetpointKpa;
+      requestSetpointScreen(previousSetpointKpa, confirmedPotSetpointKpa);
+    }
+    else {
+      setpointKpa = confirmedPotSetpointKpa;
+    }
   }
   else {
     setpointKpa = serialSetpointKpa;
@@ -497,6 +703,7 @@ void printHelp() {
   Serial.println(F("  STATUS"));
   Serial.println(F("  SENSOR [count]"));
   Serial.println(F("  STREAM ON|OFF"));
+  Serial.println(F("  SCREEN ON|OFF|STATS [seconds]"));
   Serial.println(F("  SOURCE POT|SERIAL"));
   Serial.println(F("  SETPOINT <kPa>"));
   Serial.println(F("  PID <kp> <ki> <kd>"));
@@ -654,8 +861,7 @@ void printFeedforwardModel(float m, float b, float r2, uint8_t points) {
 }
 
 void startFeedforwardPid(float targetKpa, bool logEnabled) {
-  serialSetpointKpa = clampFloat(targetKpa, POT_SETPOINT_MIN_KPA, POT_SETPOINT_MAX_KPA);
-  setpointSource = SETPOINT_FROM_SERIAL;
+  applySerialSetpoint(targetKpa);
   pidrunSolenoidOpen = true;
   pidrunMinPwm = DEFAULT_FFPID_MIN_PWM;
   pidrunFeedforwardPwm = feedforwardPwmForKpa(serialSetpointKpa, pidrunMinPwm);
@@ -896,14 +1102,36 @@ void handleCommand(char *line) {
     streamStatus = value != NULL && strcmp(value, "ON") == 0;
     Serial.println(streamStatus ? F("OK stream on") : F("OK stream off"));
   }
+  else if (strcmp(command, "SCREEN") == 0 || strcmp(command, "DISPLAY") == 0 || strcmp(command, "OLED") == 0) {
+    char *value = strtok_r(NULL, " ,=\t", &context);
+    char *secondsValue = strtok_r(NULL, " ,=\t", &context);
+    if (!screenAvailable) {
+      Serial.println(F("ERR screen unavailable"));
+    }
+    else if (value != NULL && strcmp(value, "OFF") == 0) {
+      stopScreen();
+      Serial.println(F("OK screen off"));
+    }
+    else if (value == NULL || strcmp(value, "ON") == 0 || strcmp(value, "STATS") == 0) {
+      unsigned long durationMs = SCREEN_ON_MS;
+      if (secondsValue != NULL) {
+        durationMs = (unsigned long)max(1.0f, atof(secondsValue)) * 1000UL;
+      }
+      requestStatsScreen(durationMs);
+      Serial.println(F("OK screen stats"));
+    }
+    else {
+      Serial.println(F("ERR expected SCREEN ON|OFF|STATS [seconds]"));
+    }
+  }
   else if (strcmp(command, "SOURCE") == 0) {
     char *value = strtok_r(NULL, " ,=\t", &context);
     if (value != NULL && strcmp(value, "SERIAL") == 0) {
-      setpointSource = SETPOINT_FROM_SERIAL;
+      applySerialSetpoint(serialSetpointKpa);
       Serial.println(F("OK source serial"));
     }
     else {
-      setpointSource = SETPOINT_FROM_POT;
+      selectPotSetpointSource();
       Serial.println(F("OK source pot"));
     }
   }
@@ -911,8 +1139,7 @@ void handleCommand(char *line) {
     bool ok = false;
     float value = nextFloatToken(&context, &ok);
     if (ok) {
-      serialSetpointKpa = clampFloat(value, POT_SETPOINT_MIN_KPA, POT_SETPOINT_MAX_KPA);
-      setpointSource = SETPOINT_FROM_SERIAL;
+      applySerialSetpoint(value);
       Serial.print(F("OK setpoint_kpa="));
       Serial.println(serialSetpointKpa, 2);
     }
@@ -974,8 +1201,7 @@ void handleCommand(char *line) {
       char *solenoidValue = strtok_r(NULL, " ,=\t", &context);
       char *minValue = NULL;
       char *feedforwardValue = NULL;
-      serialSetpointKpa = clampFloat(atof(value), POT_SETPOINT_MIN_KPA, POT_SETPOINT_MAX_KPA);
-      setpointSource = SETPOINT_FROM_SERIAL;
+      applySerialSetpoint(atof(value));
       pidrunSolenoidOpen = true;
       pidrunUseFeedforwardTrim = false;
       pidrunFeedforwardTrimPwm = DEFAULT_PIDRUN_FEEDFORWARD_TRIM_PWM;
@@ -1180,6 +1406,11 @@ void setup() {
   pinMode(PIN_PICK_REQUEST, INPUT);
   pinMode(PIN_RELEASE_REQUEST, INPUT);
 
+  confirmedPotSetpointKpa = potRawToSetpointKpa(analogRead(PIN_SETPOINT_POT));
+  pendingPotSetpointKpa = confirmedPotSetpointKpa;
+  pendingPotSetpointSinceMs = millis();
+  setpointKpa = confirmedPotSetpointKpa;
+
   pumpPid.SetSampleTime(PID_SAMPLE_MS);
   pumpPid.SetOutputLimits(PUMP_OFF_PWM, PUMP_MAX_PWM);
   pumpPid.SetMode(MANUAL);
@@ -1195,6 +1426,7 @@ void setup() {
   sensorFilterPrimed = true;
 
   Serial.begin(SERIAL_BAUD);
+  initializeScreen();
   strncpy(faultText, "none", sizeof(faultText));
   enterState(STATE_IDLE);
   Serial.println(F("SuctionController ready. Type HELP."));
@@ -1208,4 +1440,5 @@ void loop() {
   updateFeedforwardSweep();
   updateAutotune();
   streamStatusIfNeeded();
+  updateScreen();
 }
