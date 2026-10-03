@@ -60,7 +60,7 @@ const unsigned long RELEASE_MAX_MS = 1500;
 const unsigned long AUTOTUNE_TIMEOUT_MS = 60000;
 const unsigned long POT_SETPOINT_CONFIRM_MS = 10000;
 const unsigned long SCREEN_ON_MS = 300000;
-const unsigned long SCREEN_REFRESH_MS = 500;
+const unsigned long SCREEN_REFRESH_MS = 100;
 const unsigned long SCREEN_STAT_PAGE_MS = 3000;
 
 const uint8_t PUMP_OFF_PWM = 0;
@@ -116,6 +116,7 @@ float setpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
 float serialSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
 float confirmedPotSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
 float pendingPotSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
+uint16_t filteredPotAdc8 = 0;
 float lastDisplayedSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
 float previousDisplayedSetpointKpa = DEFAULT_SERIAL_SETPOINT_KPA;
 
@@ -154,13 +155,15 @@ unsigned long screenWindowStartedMs = 0;
 unsigned long lastScreenRefreshMs = 0;
 bool screenAvailable = false;
 bool screenPowered = false;
+uint8_t drawnScreenPage = 255;
 
 uint16_t sensorSamples[FILTER_SAMPLES];
 uint8_t sensorSampleIndex = 0;
 bool sensorFilterPrimed = false;
 
 uint16_t sensorHistoryRaw[SENSOR_HISTORY_SAMPLES];
-float sensorHistoryFiltered[SENSOR_HISTORY_SAMPLES];
+// Store the exact eight-sample ADC sum rather than a four-byte float.
+uint16_t sensorHistoryFiltered[SENSOR_HISTORY_SAMPLES];
 unsigned long sensorHistoryMs[SENSOR_HISTORY_SAMPLES];
 uint8_t sensorHistoryIndex = 0;
 uint8_t sensorHistoryCount = 0;
@@ -169,7 +172,7 @@ char serialBuffer[SERIAL_BUFFER_SIZE];
 uint8_t serialBufferIndex = 0;
 char faultText[48] = "none";
 
-U8X8_SSD1306_128X64_NONAME_HW_I2C screen(U8X8_PIN_NONE);
+U8X8_SSD1306_64X32_1F_HW_I2C screen(U8X8_PIN_NONE);
 
 const char *stateName();
 const char *sourceName();
@@ -182,8 +185,9 @@ float autotunePeakLow = 1000.0f;
 float autotuneHalfPeriods[AUTOTUNE_REQUIRED_CROSSINGS];
 uint8_t autotuneCrossings = 0;
 
-float ffSweepVacuumKpa[FFSWEEP_MAX_POINTS];
-uint8_t ffSweepPwm[FFSWEEP_MAX_POINTS];
+// Centi-kPa matches the reported sweep precision and saves 104 bytes of RAM.
+uint16_t ffSweepVacuumCentiKpa[FFSWEEP_MAX_POINTS];
+// Sweep PWM is implicit: point n is 255 - 5*n.
 uint8_t ffSweepPointCount = 0;
 uint8_t ffSweepCurrentPwm = PUMP_MAX_PWM;
 float ffSweepMinimumKpa = RELEASE_CLEAR_KPA;
@@ -215,30 +219,43 @@ float potRawToSetpointKpa(int potRaw) {
   return POT_SETPOINT_MIN_KPA + ratio * (POT_SETPOINT_MAX_KPA - POT_SETPOINT_MIN_KPA);
 }
 
-void clearScreenLine(uint8_t row) {
-  screen.drawString(0, row, "                ");
+// The 64x32 panel has eight columns and four rows of 8x8 text.
+void drawScreenText(uint8_t col, uint8_t row, const char *text) {
+  char line[9];
+  uint8_t i = 0;
+  while (i < 8 && text[i]) { line[i] = text[i]; i++; }
+  while (i < 8) line[i++] = ' ';
+  line[8] = '\0';
+  screen.drawString(col, row, line);
 }
 
-void drawScreenText(uint8_t col, uint8_t row, const char *text) {
-  screen.drawString(col, row, text);
+void drawScreenFlash(uint8_t col, uint8_t row, const __FlashStringHelper *text) {
+  char line[9];
+  strncpy_P(line, (PGM_P)text, 8);
+  line[8] = '\0';
+  uint8_t length = strlen(line);
+  memset(line + length, ' ', 8 - length);
+  screen.drawString(col, row, line);
 }
 
 void drawScreenMetric(uint8_t row, const char *label, float value, const char *unit) {
   char line[17];
   char number[8];
   dtostrf(value, 5, 1, number);
-  snprintf(line, sizeof(line), "%s%s%s", label, number, unit);
-  clearScreenLine(row);
+  snprintf_P(line, sizeof(line), PSTR("%s%s%s"), label, number, unit);
   drawScreenText(0, row, line);
 }
 
 void requestScreen(ScreenMode mode, unsigned long durationMs) {
   if (!screenAvailable) return;
   const unsigned long now = millis();
+  if (screenMode != mode || !screenPowered) {
+    drawnScreenPage = 255;
+    lastScreenRefreshMs = 0;
+  }
   screenMode = mode;
   screenActiveUntilMs = now + durationMs;
   screenWindowStartedMs = now;
-  lastScreenRefreshMs = 0;
   if (!screenPowered) {
     screen.setPowerSave(0);
     screenPowered = true;
@@ -267,52 +284,45 @@ void stopScreen() {
 }
 
 void drawStatsPage(uint8_t page) {
-  char line[17];
-  screen.clearDisplay();
-
+  char line[9];
   switch (page) {
     case 0:
-      drawScreenText(0, 0, "Suction Ctrl");
-      drawScreenText(0, 1, stateName());
-      drawScreenMetric(3, "Vac ", vacuumKpa, " kPa");
-      drawScreenMetric(5, "Set ", setpointKpa, " kPa");
+      drawScreenText(0, 0, stateName());
+      drawScreenMetric(1, "V", vacuumKpa, "");
+      drawScreenMetric(2, "S", setpointKpa, "");
+      drawScreenFlash(0, 3, F("kPa"));
       break;
-
     case 1:
-      drawScreenText(0, 0, "Setpoint");
-      snprintf(line, sizeof(line), "Source %-8s", sourceName());
-      drawScreenText(0, 2, line);
-      drawScreenMetric(4, "kPa ", setpointKpa, "");
-      drawScreenMetric(6, "psi ", kpaToPsi(setpointKpa), "");
+      drawScreenFlash(0, 0, F("Setpoint"));
+      drawScreenMetric(1, "", setpointKpa, "");
+      drawScreenFlash(0, 2, F("kPa"));
+      drawScreenText(0, 3, sourceName());
       break;
-
     case 2:
-      drawScreenText(0, 0, "Outputs");
-      snprintf(line, sizeof(line), "Pump PWM %3u", pumpPwm);
+      snprintf_P(line, sizeof(line), PSTR("PWM %3u"), pumpPwm);
+      drawScreenText(0, 0, line);
+      drawScreenText(0, 1, solenoidOpen ? "OPEN" : "CLOSED");
+      snprintf_P(line, sizeof(line), PSTR("G%u D%u"), vacGoodAsserted, releaseDoneAsserted);
       drawScreenText(0, 2, line);
-      snprintf(line, sizeof(line), "Sol %s", solenoidOpen ? "OPEN" : "CLOSED");
-      drawScreenText(0, 4, line);
-      snprintf(line, sizeof(line), "Good %u Done %u", vacGoodAsserted ? 1 : 0, releaseDoneAsserted ? 1 : 0);
-      drawScreenText(0, 6, line);
+      drawScreenFlash(0, 3, F("Outputs"));
       break;
-
     default:
-      drawScreenText(0, 0, "Inputs");
-      snprintf(line, sizeof(line), "Pick %u Rel %u", pickRequest ? 1 : 0, releaseRequest ? 1 : 0);
-      drawScreenText(0, 2, line);
-      drawScreenMetric(4, "Vac ", vacuumKpa, " kPa");
-      snprintf(line, sizeof(line), "Fault %-9s", faultText);
-      drawScreenText(0, 6, line);
+      drawScreenFlash(0, 0, F("Inputs"));
+      snprintf_P(line, sizeof(line), PSTR("P%u R%u"), pickRequest, releaseRequest);
+      drawScreenText(0, 1, line);
+      drawScreenText(0, 2, faultText);
+      drawScreenText(0, 3, stateName());
       break;
   }
 }
 
 void drawSetpointScreen() {
-  screen.clearDisplay();
-  drawScreenText(0, 0, "Setpoint saved");
-  drawScreenMetric(2, "Old ", previousDisplayedSetpointKpa, " kPa");
-  drawScreenMetric(4, "New ", lastDisplayedSetpointKpa, " kPa");
-  drawScreenText(0, 6, sourceName());
+  char number[8];
+  dtostrf(lastDisplayedSetpointKpa, 5, 1, number);
+  drawScreenText(0, 0, number);
+  drawScreenFlash(0, 1, F("kPa"));
+  drawScreenFlash(0, 2, F("Setpoint"));
+  drawScreenText(0, 3, sourceName());
 }
 
 void updateScreen() {
@@ -332,17 +342,29 @@ void updateScreen() {
     screenPowered = true;
   }
 
+  const uint8_t page = screenMode == SCREEN_MODE_SETPOINT ? 4 :
+      (uint8_t)(((now - screenWindowStartedMs) / SCREEN_STAT_PAGE_MS) % 4);
+  if (page != drawnScreenPage) {
+    screen.clearDisplay();
+    drawnScreenPage = page;
+  }
   if (screenMode == SCREEN_MODE_SETPOINT) {
     drawSetpointScreen();
   }
   else {
-    const uint8_t page = (uint8_t)(((now - screenWindowStartedMs) / SCREEN_STAT_PAGE_MS) % 4);
     drawStatsPage(page);
   }
 }
 
 void initializeScreen() {
   screen.begin();
+  // U8x8 writes page/column addresses; use page mode rather than the
+  // driver's horizontal mode, which can leave consecutive rows overlapping.
+  Wire.beginTransmission(0x3c);
+  Wire.write(0x00);
+  Wire.write(0x20);
+  Wire.write(0x02);
+  Wire.endTransmission();
   screenAvailable = true;
   if (!screenAvailable) return;
   screen.setFont(u8x8_font_chroma48medium8_r);
@@ -496,7 +518,7 @@ float readFilteredAdc() {
 
 void recordSensorSample(unsigned long sampleMs, uint16_t rawAdc, float filteredAdc) {
   sensorHistoryRaw[sensorHistoryIndex] = rawAdc;
-  sensorHistoryFiltered[sensorHistoryIndex] = filteredAdc;
+  sensorHistoryFiltered[sensorHistoryIndex] = (uint16_t)(filteredAdc * FILTER_SAMPLES);
   sensorHistoryMs[sensorHistoryIndex] = sampleMs;
 
   sensorHistoryIndex++;
@@ -528,11 +550,17 @@ void updateAnalog() {
 
   if (setpointSource == SETPOINT_FROM_POT) {
     const int potRaw = analogRead(PIN_SETPOINT_POT);
-    const float potSetpointKpa = potRawToSetpointKpa(potRaw);
+    // Eight-sample time constant (~80 ms), then display hysteresis.
+    filteredPotAdc8 = filteredPotAdc8 - filteredPotAdc8 / 8 + potRaw;
+    const float potSetpointKpa = potRawToSetpointKpa(filteredPotAdc8 / 8);
+    if (fabs(potSetpointKpa - lastDisplayedSetpointKpa) >= 0.2f) {
+      lastDisplayedSetpointKpa = potSetpointKpa;
+    }
 
     if (fabs(potSetpointKpa - pendingPotSetpointKpa) >= POT_SETPOINT_CHANGE_KPA) {
       pendingPotSetpointKpa = potSetpointKpa;
       pendingPotSetpointSinceMs = now;
+      requestScreen(SCREEN_MODE_SETPOINT, SCREEN_ON_MS);
     }
     else if (fabs(pendingPotSetpointKpa - confirmedPotSetpointKpa) >= POT_SETPOINT_CHANGE_KPA &&
              now - pendingPotSetpointSinceMs >= POT_SETPOINT_CONFIRM_MS) {
@@ -698,29 +726,7 @@ void updateHandshakeState() {
 }
 
 void printHelp() {
-  Serial.println(F("Commands:"));
-  Serial.println(F("  HELP"));
-  Serial.println(F("  STATUS"));
-  Serial.println(F("  SENSOR [count]"));
-  Serial.println(F("  STREAM ON|OFF"));
-  Serial.println(F("  SCREEN ON|OFF|STATS [seconds]"));
-  Serial.println(F("  SOURCE POT|SERIAL"));
-  Serial.println(F("  SETPOINT <kPa>"));
-  Serial.println(F("  PID <kp> <ki> <kd>"));
-  Serial.println(F("  PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] [feedforward_pwm]"));
-  Serial.println(F("  PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] FEEDFORWARD [trim_pwm]"));
-  Serial.println(F("  PIDRUN OFF"));
-  Serial.println(F("  FFPID [kPa] [LOG]"));
-  Serial.println(F("  FFPID OFF"));
-  Serial.println(F("  FFSWEEP [min_kPa]"));
-  Serial.println(F("  FFSWEEP STOP"));
-  Serial.println(F("  FEEDFORWARD <m> <b>|OFF|STATUS"));
-  Serial.println(F("  AUTOTUNE <kPa>"));
-  Serial.println(F("  AUTOTUNE STOP"));
-  Serial.println(F("  MANUAL PUMP <0-255|ON|OFF>"));
-  Serial.println(F("  MANUAL SOLENOID ON|OFF|OPEN|CLOSED"));
-  Serial.println(F("  AUTO"));
-  Serial.println(F("  CLEAR"));
+  Serial.println(F("HELP STATUS SENSOR [n]\nSTREAM ON|OFF\nSCREEN ON|OFF|STATS|POT\nSOURCE POT|SERIAL\nSP kPa\nPID kp ki kd\nPIDRUN kPa|OFF\nFFPID kPa|OFF\nFFSWEEP [kPa]|STOP\nFF m b|OFF|STATUS\nAUTOTUNE kPa|STOP\nMANUAL PUMP pwm\nMANUAL SOLENOID ON|OFF\nAUTO CLEAR"));
 }
 
 void printStatus() {
@@ -774,6 +780,8 @@ void printStatus() {
     Serial.print(F(" pidrun_log="));
     Serial.print(pidrunLog ? 1 : 0);
   }
+  Serial.print(F(" screen="));
+  Serial.print((int)screenMode);
   Serial.print(F(" fault=\""));
   Serial.print(faultText);
   Serial.println(F("\""));
@@ -801,7 +809,7 @@ void printSensorSample(uint8_t displayIndex, unsigned long sampleMs, uint16_t ra
 
 void printSensor(uint8_t requestedCount) {
   if (sensorHistoryCount == 0) {
-    Serial.println(F("ERR no sensor samples yet"));
+    Serial.println(F("ERR no samples"));
     return;
   }
 
@@ -816,7 +824,7 @@ void printSensor(uint8_t requestedCount) {
 
   for (uint8_t offset = count; offset > 0; offset--) {
     uint8_t index = (sensorHistoryIndex + SENSOR_HISTORY_SAMPLES - offset) % SENSOR_HISTORY_SAMPLES;
-    printSensorSample(count - offset + 1, sensorHistoryMs[index], sensorHistoryRaw[index], sensorHistoryFiltered[index]);
+    printSensorSample(count - offset + 1, sensorHistoryMs[index], sensorHistoryRaw[index], (float)sensorHistoryFiltered[index] / FILTER_SAMPLES);
   }
 }
 
@@ -902,7 +910,7 @@ void finishFeedforwardSweep() {
   enterState(STATE_IDLE);
 
   if (ffSweepPointCount < 2) {
-    Serial.println(F("ERR ffsweep needs at least 2 points"));
+    Serial.println(F("ERR sweep points"));
     return;
   }
 
@@ -911,8 +919,8 @@ void finishFeedforwardSweep() {
   float sumXX = 0.0f;
   float sumXY = 0.0f;
   for (uint8_t index = 0; index < ffSweepPointCount; index++) {
-    const float x = ffSweepVacuumKpa[index];
-    const float y = (float)ffSweepPwm[index];
+    const float x = ((float)ffSweepVacuumCentiKpa[index] / 100.0f);
+    const float y = (float)(PUMP_MAX_PWM - 5 * index);
     sumX += x;
     sumY += y;
     sumXX += x * x;
@@ -922,7 +930,7 @@ void finishFeedforwardSweep() {
   const float n = (float)ffSweepPointCount;
   const float denominator = n * sumXX - sumX * sumX;
   if (fabs(denominator) < 0.0001f) {
-    Serial.println(F("ERR ffsweep cannot fit model"));
+    Serial.println(F("ERR sweep fit"));
     return;
   }
 
@@ -932,9 +940,9 @@ void finishFeedforwardSweep() {
   float ssResidual = 0.0f;
   float ssTotal = 0.0f;
   for (uint8_t index = 0; index < ffSweepPointCount; index++) {
-    const float predictedY = m * ffSweepVacuumKpa[index] + b;
-    const float residual = (float)ffSweepPwm[index] - predictedY;
-    const float total = (float)ffSweepPwm[index] - meanY;
+    const float predictedY = m * ((float)ffSweepVacuumCentiKpa[index] / 100.0f) + b;
+    const float residual = (float)(PUMP_MAX_PWM - 5 * index) - predictedY;
+    const float total = (float)(PUMP_MAX_PWM - 5 * index) - meanY;
     ssResidual += residual * residual;
     ssTotal += total * total;
   }
@@ -974,8 +982,7 @@ void updateFeedforwardSweep() {
   if (millis() - stateStartedMs < holdMs) return;
 
   if (ffSweepPointCount < FFSWEEP_MAX_POINTS) {
-    ffSweepPwm[ffSweepPointCount] = ffSweepCurrentPwm;
-    ffSweepVacuumKpa[ffSweepPointCount] = vacuumKpa;
+    ffSweepVacuumCentiKpa[ffSweepPointCount] = (uint16_t)(vacuumKpa * 100.0f + 0.5f);
     ffSweepPointCount++;
   }
 
@@ -1112,6 +1119,10 @@ void handleCommand(char *line) {
       stopScreen();
       Serial.println(F("OK screen off"));
     }
+    else if (value != NULL && strcmp(value, "POT") == 0) {
+      requestScreen(SCREEN_MODE_SETPOINT, SCREEN_ON_MS);
+      Serial.println(F("OK screen pot"));
+    }
     else if (value == NULL || strcmp(value, "ON") == 0 || strcmp(value, "STATS") == 0) {
       unsigned long durationMs = SCREEN_ON_MS;
       if (secondsValue != NULL) {
@@ -1121,7 +1132,7 @@ void handleCommand(char *line) {
       Serial.println(F("OK screen stats"));
     }
     else {
-      Serial.println(F("ERR expected SCREEN ON|OFF|STATS [seconds]"));
+      Serial.println(F("ERR SCREEN arguments"));
     }
   }
   else if (strcmp(command, "SOURCE") == 0) {
@@ -1163,7 +1174,7 @@ void handleCommand(char *line) {
       Serial.println(F("OK pid updated"));
     }
     else {
-      Serial.println(F("ERR expected PID <kp> <ki> <kd>"));
+      Serial.println(F("ERR PID kp ki kd"));
     }
   }
   else if (strcmp(command, "FEEDFORWARD") == 0 || strcmp(command, "FF") == 0) {
@@ -1185,11 +1196,11 @@ void handleCommand(char *line) {
         printFeedforwardModel(feedforwardM, feedforwardB, 1.0f, 0);
       }
       else {
-        Serial.println(F("ERR expected FEEDFORWARD <m> <b>|OFF|STATUS"));
+        Serial.println(F("ERR FF m b|OFF|STATUS"));
       }
     }
     else {
-      Serial.println(F("ERR expected FEEDFORWARD <m> <b>|OFF|STATUS"));
+      Serial.println(F("ERR FF m b|OFF|STATUS"));
     }
   }
   else if (strcmp(command, "PIDRUN") == 0) {
@@ -1257,7 +1268,7 @@ void handleCommand(char *line) {
       Serial.println(pidrunFeedforwardTrimPwm, 2);
     }
     else {
-      Serial.println(F("ERR expected PIDRUN <kPa> [OPEN|CLOSED] [min_pwm] [feedforward_pwm|FEEDFORWARD] [trim_pwm] or PIDRUN OFF"));
+      Serial.println(F("ERR PIDRUN arguments; HELP"));
     }
   }
   else if (strcmp(command, "FFPID") == 0) {
@@ -1306,7 +1317,7 @@ void handleCommand(char *line) {
       startAutotune(atof(value));
     }
     else {
-      Serial.println(F("ERR expected AUTOTUNE <kPa>"));
+      Serial.println(F("ERR AUTOTUNE kPa"));
     }
   }
   else if (strcmp(command, "MANUAL") == 0) {
@@ -1342,11 +1353,11 @@ void handleCommand(char *line) {
         Serial.println(F("OK manual solenoid"));
       }
       else {
-        Serial.println(F("ERR expected MANUAL SOLENOID ON|OFF|OPEN|CLOSED"));
+        Serial.println(F("ERR SOLENOID OPEN|CLOSED"));
       }
     }
     else {
-      Serial.println(F("ERR expected MANUAL PUMP <0-255|ON|OFF> or MANUAL SOLENOID ON|OFF|OPEN|CLOSED"));
+      Serial.println(F("ERR MANUAL arguments"));
     }
   }
   else if (strcmp(command, "AUTO") == 0) {
@@ -1406,7 +1417,9 @@ void setup() {
   pinMode(PIN_PICK_REQUEST, INPUT);
   pinMode(PIN_RELEASE_REQUEST, INPUT);
 
-  confirmedPotSetpointKpa = potRawToSetpointKpa(analogRead(PIN_SETPOINT_POT));
+  filteredPotAdc8 = analogRead(PIN_SETPOINT_POT) * 8;
+  confirmedPotSetpointKpa = potRawToSetpointKpa(filteredPotAdc8 / 8);
+  lastDisplayedSetpointKpa = confirmedPotSetpointKpa;
   pendingPotSetpointKpa = confirmedPotSetpointKpa;
   pendingPotSetpointSinceMs = millis();
   setpointKpa = confirmedPotSetpointKpa;
@@ -1429,7 +1442,7 @@ void setup() {
   initializeScreen();
   strncpy(faultText, "none", sizeof(faultText));
   enterState(STATE_IDLE);
-  Serial.println(F("SuctionController ready. Type HELP."));
+  Serial.println(F("SuctionController ready"));
 }
 
 void loop() {

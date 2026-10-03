@@ -158,9 +158,9 @@ The setpoint is expressed as positive vacuum in kPa. For example, `25.0 kPa` mea
 
 ## SSD1306 Screen
 
-The HiLetgo SSD1306 module is treated as a 128x64 I2C display at the normal SSD1306 I2C address. Wire `SDA` to Nano A4, `SCL` to Nano A5, `VCC` to 5 V, and `GND` to ground.
+The HiLetgo SSD1306 module is treated as a 64x32 I2C display (HiLetgo 0.49-inch SSD1306) at I2C address `0x3c`. The firmware uses the 32-row multiplex variant and page addressing for this panel. Wire `SDA` to Nano A4, `SCL` to Nano A5, `VCC` to 5 V, and `GND` to ground.
 
-At power-on, the screen turns on for 5 minutes and cycles through compact status pages. Confirmed setpoint changes also wake the screen for 5 minutes and show the previous and new setpoints. The screen can be manually woken from Serial with `SCREEN ON` or `SCREEN STATS [seconds]`, and blanked with `SCREEN OFF`.
+At power-on, the screen turns on for 5 minutes and cycles through compact status pages. Turning the potentiometer wakes the screen for 5 minutes. The setpoint screen refreshes every 100 ms and shows the live knob value on the first line with `kPa` on the second. Pot readings are smoothed with an approximately 80 ms time constant and 0.2 kPa display hysteresis. The pump setpoint still changes only after the knob value remains stable for 10 seconds. Serial setpoints apply immediately. The screen can be manually woken from Serial with `SCREEN ON`, `SCREEN STATS [seconds]`, or `SCREEN POT`, and blanked with `SCREEN OFF`.
 
 ## Serial Interface
 
@@ -176,6 +176,7 @@ Commands are line based and case insensitive. End each command with newline.
 | `SENSOR <count>` | Print up to the last 32 sensor samples from the rolling history buffer. Samples are captured every 10 ms. |
 | `STREAM ON` / `STREAM OFF` | Enable or disable periodic status lines. |
 | `SCREEN ON` / `SCREEN STATS [seconds]` | Turn on the SSD1306 and cycle stats. If seconds is omitted, the screen stays on for 5 minutes. `DISPLAY` and `OLED` are accepted aliases for `SCREEN`. |
+| `SCREEN POT` | Show the live setpoint adjustment screen without changing the setpoint source. |
 | `SCREEN OFF` | Blank and power-save the SSD1306. |
 | `SOURCE POT` | Use potentiometer setpoint. This is also the power-on default. |
 | `SOURCE SERIAL` | Use temporary serial setpoint until reset or `SOURCE POT`. |
